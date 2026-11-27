@@ -1,4 +1,5 @@
 .publication-detail-page { margin: 0; background: #f1f5f9; color: #17243b; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.publication-detail-page #status-bar.hidden { display: none !important; }
 .publication-detail-shell { max-width: 1152px; margin: 0 auto; padding: 24px; }
 .publication-detail-shell * { box-sizing: border-box; }
 .publication-detail-shell a { color: #2563eb; text-decoration: none; }
@@ -9,7 +10,7 @@
 .publication-detail-shell h1 { font-size: 27px; line-height: 1.4; margin: 0; overflow-wrap: anywhere; }
 .publication-detail-shell .subtitle { margin: 8px 0 0; color: #64748b; font-size: 14px; line-height: 1.7; }
 .publication-detail-shell .detail-card { background: #fff; border: 1px solid #dfe6ef; border-radius: 12px; box-shadow: 0 1px 3px #0f172a08; overflow: hidden; }
-.publication-detail-shell .detail-filters { display: grid; grid-template-columns: 1fr 1fr 1fr auto; align-items: end; gap: 16px; padding: 20px; border-bottom: 1px solid #edf2f7; }
+.publication-detail-shell .detail-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr) auto; align-items: end; gap: 16px; padding: 20px; border-bottom: 1px solid #edf2f7; }
 .publication-detail-shell label { display: grid; gap: 8px; font-size: 12px; font-weight: 700; color: #475569; }
 .publication-detail-shell input, .publication-detail-shell select { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #dbe3ef; border-radius: 8px; background: #fff; color: #17243b; font: inherit; font-size: 14px; }
 .publication-detail-shell button { padding: 10px 16px; border: 1px solid #dbe3ef; border-radius: 8px; color: #334155; background: #fff; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
@@ -34,14 +35,20 @@
 .publication-detail-shell td.filename { min-width: 240px; max-width: 580px; overflow-wrap: anywhere; }
 .publication-detail-shell .time-cell, .publication-detail-shell .type-cell { white-space: nowrap; }
 .publication-detail-shell .numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.publication-detail-shell .download-cell { white-space: nowrap; }
 .publication-detail-shell .empty-state { text-align: center; padding: 45px 20px; color: #94a3b8; }
 .publication-detail-shell .muted { color: #94a3b8; font-size: 12px; }
 .publication-detail-shell .type-badge { display: inline-block; padding: 2px 7px; border-radius: 5px; background: #f1f5f9; color: #475569; font-size: 11px; font-weight: 700; }
 .publication-detail-shell .detail-pagination { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 20px; border-top: 1px solid #edf2f7; font-size: 12px; color: #64748b; }
 .publication-detail-shell .detail-pagination > div { display: flex; gap: 8px; }
+@media (max-width: 900px) {
+    .publication-detail-shell .detail-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .publication-detail-shell .detail-filters .primary-button { grid-column: 1 / -1; justify-self: end; }
+}
 @media (max-width: 640px) {
     .publication-detail-shell { padding: 18px 12px; }
     .publication-detail-shell .detail-filters { grid-template-columns: 1fr 1fr; gap: 12px; padding: 16px; }
+    .publication-detail-shell .detail-filters .primary-button { grid-column: 1 / -1; justify-self: end; }
     .publication-detail-shell .detail-totals { gap: 8px; padding: 16px 16px 0; }
     .publication-detail-shell .metric { padding: 12px 9px; }
     .publication-detail-shell .metric strong { font-size: 22px; }

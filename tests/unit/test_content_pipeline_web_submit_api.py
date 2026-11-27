@@ -370,6 +370,24 @@ class ContentPipelineWebSubmitApiTest(unittest.TestCase):
                 self.assertEqual(tasks["pdf"]["publish_task_id"], "publish-task-1")
                 self.assertEqual(tasks["mp3"]["status"], "completed")
                 self.assertEqual(tasks["mp3"]["progress"], 100)
+
+                publish_task.status = "completed"
+                publish_task.progress = 100
+                db.session.commit()
+                finished = self.client.get("/api/v1/content-pipeline/web-submissions").get_json()["data"]["items"][0]
+                self.assertEqual(finished["status"], "completed")
+
+                publish_task.result = {"rounds": [{"rules": [{
+                    "file_type": "pdf", "submitted_count": 8, "uploaded_count": 8,
+                    "verified_count": 0, "pending_verify_count": 8,
+                    "status": "partial", "verification": {"status": "pending", "confirmed": False},
+                }]}]}
+                db.session.commit()
+                pending = self.client.get("/api/v1/content-pipeline/web-submissions").get_json()["data"]["items"][0]
+                self.assertEqual(pending["status"], "pending_verification")
+                pdf = next(item for item in pending["tasks"] if item["kind"] == "pdf")
+                self.assertEqual(pdf["publish_summary"]["verified_count"], 0)
+                self.assertEqual(pdf["publish_summary"]["pending_verify_count"], 8)
             finally:
                 db.session.remove()
                 db.drop_all()

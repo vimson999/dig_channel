@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>机构发布详情 - Shioa</title>
-    <link rel="stylesheet" href="css/content-pipeline-bank-detail.css?v=20261015-1">
+    <link rel="stylesheet" href="css/content-pipeline-bank-detail.css?v=20261123-file-search-clean-download-1">
 </head>
 <body class="publication-detail-page">
     <div id="nav-container"></div>
@@ -17,7 +17,7 @@
             <div>
                 <p class="eyebrow">发布明细</p>
                 <h1 id="detail-title">机构发布详情</h1>
-                <p class="subtitle">查看已确认发布的文件；可切换日期和文件类型，时间按上海时区显示。</p>
+                <p class="subtitle">按日期、类型和文件名筛选已确认发布的文件；可下载清洗后的文件，时间按上海时区显示。</p>
             </div>
         </header>
         <section class="detail-card" aria-label="机构文件明细">
@@ -31,6 +31,9 @@
                         <option value="mp3">MP3</option>
                     </select>
                 </label>
+                <label>文件名搜索
+                    <input id="detail-filename" type="search" maxlength="200" autocomplete="off" placeholder="输入关键词模糊搜索">
+                </label>
                 <button id="detail-search" class="primary-button" type="submit">查询</button>
             </form>
             <div class="detail-totals" aria-label="当前筛选统计">
@@ -41,8 +44,8 @@
             <p id="detail-status" class="detail-status" role="status" aria-live="polite">正在加载明细…</p>
             <div class="detail-table-scroll">
                 <table aria-label="已确认发布文件">
-                    <thead><tr><th>发布时间</th><th>文件名</th><th>类型</th><th class="numeric">数量</th><th>发布记录</th></tr></thead>
-                    <tbody id="detail-table-body"><tr><td colspan="5" class="empty-state">正在加载明细…</td></tr></tbody>
+                    <thead><tr><th>发布时间</th><th>文件名</th><th>类型</th><th class="numeric">数量</th><th>发布记录</th><th>清洗文件</th></tr></thead>
+                    <tbody id="detail-table-body"><tr><td colspan="6" class="empty-state">正在加载明细…</td></tr></tbody>
                 </table>
             </div>
             <div class="detail-pagination" aria-label="明细分页">
@@ -55,7 +58,7 @@
         </section>
     </main>
     <script src="js/env.js"></script>
-    <script src="js/shared-navigation.js?v=20261004-navigation-2"></script>
-    <script src="js/content-pipeline-bank-detail.js?v=20261015-1"></script>
+    <script src="js/shared-navigation.js?v=20261123-status-footer-layout-1"></script>
+    <script src="js/content-pipeline-bank-detail.js?v=20261126-filename-filter-v2"></script>
 </body>
 </html>

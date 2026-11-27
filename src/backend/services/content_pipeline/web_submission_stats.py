@@ -1,6 +1,7 @@
 """Build file-level publication statistics for browser content submissions."""
 
 import re
+import unicodedata
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
@@ -55,7 +56,9 @@ _LEADING_FILENAME_DATE = re.compile(
 )
 
 
-def publication_statistics_result_column(dialect_name, *, include_details=False):
+def publication_statistics_result_column(
+    dialect_name, *, include_details=False, include_verification=False,
+):
     """Project file statistics before transferring large PostgreSQL audit JSON.
 
     The scalar expression is correlated with the outer publication_tasks row.
@@ -76,8 +79,10 @@ def publication_statistics_result_column(dialect_name, *, include_details=False)
                     'file_type', stats_rule.value->'file_type',
                     /* detail_rule */
                     'verified_count', stats_rule.value->'verified_count',
+                    /* verification_summary */
                     'verification', jsonb_build_object(
                         'confirmed', stats_rule.value#>'{verification,confirmed}'
+                        /* verification_details */
                     ),
                     'files', (
                         SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
@@ -116,7 +121,22 @@ def publication_statistics_result_column(dialect_name, *, include_details=False)
             WHERE jsonb_typeof(stats_rule.value) = 'object'
         )""".replace(
             "/* detail_rule */",
-            "'topic_id', stats_rule.value->'topic_id'," if include_details else "",
+            "'topic_id', stats_rule.value->'topic_id', "
+            "'_download_round_index', stats_round.position - 1, "
+            "'_download_rule_index', stats_rule.position - 1,"
+            if include_details else "",
+        ).replace(
+            "/* verification_summary */",
+            "'submitted_count', stats_rule.value->'submitted_count', "
+            "'uploaded_count', stats_rule.value->'uploaded_count', "
+            "'pending_verify_count', stats_rule.value->'pending_verify_count', "
+            "'status', stats_rule.value->'status',"
+            if include_verification else "",
+        ).replace(
+            "/* verification_details */",
+            ", 'status', stats_rule.value#>'{verification,status}', "
+            "'reason', stats_rule.value#>'{verification,reason}'"
+            if include_verification else "",
         ).replace(
             "/* detail_file */",
             "'topic_id', stats_file.value->'topic_id'," if include_details else "",
@@ -197,11 +217,11 @@ def collect_verified_publication_files(publish_tasks, task_kinds, *, include_det
         if not isinstance(rounds, list):
             rounds = [payload] if isinstance(payload, dict) else []
 
-        for run in rounds:
+        for round_index, run in enumerate(rounds):
             if not isinstance(run, dict):
                 continue
             rules = run.get("rules") if isinstance(run.get("rules"), list) else []
-            for rule in rules:
+            for rule_index, rule in enumerate(rules):
                 if not isinstance(rule, dict):
                     continue
                 kind = _kind_for_file_type(rule.get("file_type")) or parent_kind
@@ -228,7 +248,13 @@ def collect_verified_publication_files(publish_tasks, task_kinds, *, include_det
                     continue
                 published_at = _to_shanghai_datetime(completed_at)
                 selected_files = verified_files[:verified_count]
-                for item in selected_files:
+                download_round_index = _non_negative_int(
+                    rule.get("_download_round_index", round_index)
+                )
+                download_rule_index = _non_negative_int(
+                    rule.get("_download_rule_index", rule_index)
+                )
+                for verified_index, item in enumerate(selected_files):
                     filename = item.get("name") or item.get("filename") or item.get("path") or ""
                     file_key = str(item.get("path") or filename).strip()
                     dedupe_key = (task_id, kind, file_key)
@@ -245,13 +271,18 @@ def collect_verified_publication_files(publish_tasks, task_kinds, *, include_det
                         "kind": kind,
                         "investment_bank": DOMESTIC_INSTITUTIONS if kind == "mp3" else bank,
                         "institution": institution_name,
+                        "filename": str(filename).replace("\\", "/").rsplit("/", 1)[-1],
                         "count": 1,
                     }
                     if include_details:
                         row.update({
-                            "filename": str(filename).replace("\\", "/").rsplit("/", 1)[-1],
                             "publish_task_id": str(getattr(task, "id", "") or ""),
                             "publish_url": _recorded_topic_url(item, rule),
+                            "download_ref": (
+                                f"{download_round_index}:{download_rule_index}:{verified_index}"
+                                if str(item.get("path") or "").strip()
+                                else ""
+                            ),
                         })
                     rows.append(row)
 
@@ -271,17 +302,34 @@ def collect_verified_publication_files(publish_tasks, task_kinds, *, include_det
                             "filename": "",
                             "publish_task_id": str(getattr(task, "id", "") or ""),
                             "publish_url": _recorded_topic_url({}, rule),
+                            "download_ref": "",
                         })
                     rows.append(row)
     return rows
 
 
-def paginate_publication_files(files, *, bank, start_date, end_date, kind="", page=1, page_size=25):
+def _normalize_filename_search(value):
+    return unicodedata.normalize("NFKC", str(value or "")).strip().casefold()
+
+
+def paginate_publication_files(
+    files,
+    *,
+    bank,
+    start_date,
+    end_date,
+    kind="",
+    query="",
+    page=1,
+    page_size=25,
+):
+    filename_query = _normalize_filename_search(query)
     selected = [
         item for item in files
         if item["investment_bank"] == bank
         and start_date <= item["published_at"].date() <= end_date
         and (not kind or item["kind"] == kind)
+        and (not filename_query or filename_query in _normalize_filename_search(item.get("filename")))
     ]
     selected.sort(key=lambda item: (
         -item["published_at"].timestamp(), item.get("filename", ""), item.get("publish_task_id", ""),
@@ -301,12 +349,14 @@ def paginate_publication_files(files, *, bank, start_date, end_date, kind="", pa
             "count": item["count"],
             "publish_url": item.get("publish_url", ""),
             "publish_task_id": item.get("publish_task_id", ""),
+            "download_ref": item.get("download_ref", ""),
         }
         for item in selected[offset:offset + page_size]
     ]
     return {
         "investment_bank": bank, "from": start_date.isoformat(), "to": end_date.isoformat(),
-        "kind": kind, "totals": totals, "items": items, "page": page, "page_size": page_size,
+        "kind": kind, "query": str(query or "").strip(),
+        "totals": totals, "items": items, "page": page, "page_size": page_size,
         "total_items": len(selected), "total_pages": total_pages, "has_more": page < total_pages,
     }
 
@@ -318,15 +368,18 @@ def summarize_publication_files(
     start_date,
     end_date,
     bank_filter="",
+    query="",
 ):
     in_range = [
         item for item in files
         if start_date <= item["published_at"].date() <= end_date
     ]
     banks = sorted({item["investment_bank"] for item in in_range})
+    filename_query = _normalize_filename_search(query)
     selected = [
         item for item in in_range
-        if not bank_filter or item["investment_bank"] == bank_filter
+        if (not bank_filter or item["investment_bank"] == bank_filter)
+        and (not filename_query or filename_query in _normalize_filename_search(item.get("filename")))
     ]
 
     totals = {"pdf": 0, "mp3": 0, "total": 0}

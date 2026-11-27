@@ -109,13 +109,13 @@ WSJ_ARTIFACT_VERSION = "mp3_video_wsj_20261117_v2"
 KEYFRAME_ARTIFACT_VERSION = "mp3_video_keyframes_20260706_v6"
 TRANSCRIPT_DEEPSEEK_CACHE_VERSION = "mp3_transcript_deepseek_cache_20260706_v1"
 VISUAL_ARTIFACT_EXPECTED_SIZES = {
-    "finance_cover": (1280, 720),
+    "finance_cover": (1280, 960),
     "audio_background": (1080, 1920),
     "xiaojunjun_cover": (1280, 720),
     "xiaojunjun_background": (1280, 720),
 }
 VISUAL_ARTIFACT_LABELS = {
-    "finance_cover": "此刻此声-横屏视频封皮 1",
+    "finance_cover": "此刻此声-4:3 视频封皮 1",
     "audio_background": "此刻此声-竖屏视频背景图 1",
     "xiaojunjun_cover": "小君君-横屏视频封皮",
     "xiaojunjun_background": "小君君 横屏视频 背景",
@@ -3304,6 +3304,8 @@ def _canvas_result_size(result: Any) -> Optional[Tuple[int, int]]:
 
 def _finance_cover_payload(plan: Dict[str, Any]) -> Dict[str, Any]:
     return {
+        "width": VISUAL_ARTIFACT_EXPECTED_SIZES["finance_cover"][0],
+        "height": VISUAL_ARTIFACT_EXPECTED_SIZES["finance_cover"][1],
         "mainTitle": _cover_main_title(plan),
         "subTitle": _finance_cover_highlight_text(plan),
         "dateText": plan.get("date_text") or datetime.now().strftime("%Y.%m.%d"),
