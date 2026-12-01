@@ -10,7 +10,7 @@ import time
 import tempfile
 import subprocess
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -632,6 +632,42 @@ def create_job(current_user):
         "status": "queued",
         "data": {"job_id": task.id, "status": "queued", "celery_id": celery_task.id},
     })
+
+
+@mp3_video_workflow_bp.route("/jobs/mp3-list-export", methods=["GET"])
+@require_login
+def export_recent_mp3_list(current_user):
+    exported_at = datetime.utcnow()
+    since = exported_at - timedelta(days=3)
+    rows = (
+        PublicationTask.query.options(load_only(*JOB_LIST_COLUMNS))
+        .filter(
+            PublicationTask.feature == FEATURE_NAME,
+            PublicationTask.user_id.in_(_visible_user_ids(current_user)),
+            PublicationTask.created_at >= since,
+            PublicationTask.created_at <= exported_at,
+        )
+        .order_by(PublicationTask.created_at.desc(), PublicationTask.id.desc())
+        .all()
+    )
+    items = [
+        {
+            "job_id": task.id,
+            "created_at": task.created_at.isoformat() + "Z",
+            "status": STATUS_MAP.get(task.status, task.status or "queued"),
+            "title": task.task_title or "MP3 视频编排",
+            "mp3": _audio_summary_from_task(task),
+        }
+        for task in rows
+    ]
+    response = jsonify({
+        "exported_at": exported_at.isoformat() + "Z",
+        "since": since.isoformat() + "Z",
+        "count": len(items),
+        "items": items,
+    })
+    response.headers["Content-Disposition"] = f'attachment; filename="mp3-workflow-list-{exported_at:%Y%m%d-%H%M%S}.json"'
+    return response
 
 
 @mp3_video_workflow_bp.route("/jobs", methods=["GET"])

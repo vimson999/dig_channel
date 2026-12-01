@@ -13,6 +13,8 @@ from sqlalchemy.exc import IntegrityError
 
 
 HISTORY_SCOPE = "zsxq.history.read"
+ANALYSIS_WRITE_SCOPE = "zsxq.analysis.write"
+SUPPORTED_SCOPES = frozenset({HISTORY_SCOPE, ANALYSIS_WRITE_SCOPE})
 VALID_STATUSES = {"active", "revoked", "expired", "deleted"}
 _TENANT_RE = re.compile(r"^[A-Za-z0-9_.:@/-]{1,120}$")
 _APP_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{16,120}$")
@@ -48,8 +50,9 @@ def _normalize_scopes(value: Any):
     else:
         raise HistoryApiClientError("scopes 必须是数组或逗号分隔字符串")
     scopes = sorted(set(scopes))
-    if not scopes or any(scope != HISTORY_SCOPE for scope in scopes):
-        raise HistoryApiClientError(f"当前只支持 {HISTORY_SCOPE} scope")
+    if not scopes or any(scope not in SUPPORTED_SCOPES for scope in scopes):
+        supported_label = "、".join(sorted(SUPPORTED_SCOPES))
+        raise HistoryApiClientError(f"当前只支持 {supported_label} scope")
     return scopes
 
 
@@ -222,8 +225,10 @@ def touch_history_api_client(account: ZsxqHistoryApiClient, remote_addr: Optiona
 
 
 __all__ = [
+    "ANALYSIS_WRITE_SCOPE",
     "HISTORY_SCOPE",
     "HistoryApiClientError",
+    "SUPPORTED_SCOPES",
     "create_history_api_client",
     "get_history_api_client",
     "list_history_api_clients",

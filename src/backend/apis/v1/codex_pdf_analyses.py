@@ -50,8 +50,16 @@ def list_runs(current_user):
             current_user.id,
             page=page,
             per_page=per_page,
+            force_refresh=(request.args.get("refresh") == "1"),
         )
-        return success_response({"items": items, "pagination": _pagination(page, per_page, total)})
+        payload = {"items": items, "pagination": _pagination(page, per_page, total)}
+        if request.args.get("include_latest") == "1":
+            target_id = request.args.get("latest_run_id") or (items[0]["id"] if items else None)
+            if target_id:
+                latest_detail = get_codex_pdf_analysis_detail(current_user.id, target_id)
+                if latest_detail is not None:
+                    payload["latest_detail"] = latest_detail
+        return success_response(payload)
     except ValueError as exc:
         return handle_api_error(400, str(exc))
     except Exception:

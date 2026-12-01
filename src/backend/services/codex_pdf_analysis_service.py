@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 import math
+import os
+from pathlib import Path
 import re
+import time
 from typing import Any
 
+from flask import current_app, has_app_context
 from sqlalchemy.exc import IntegrityError
 
 from models import (
@@ -25,6 +30,30 @@ from models import (
 
 
 from models.codex_pdf_analysis import CodexPdfAnalysisBlock, CodexPdfAnalysisCell
+from services.local_snapshot_cache import SnapshotCacheStore
+
+
+logger = logging.getLogger(__name__)
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_CACHE_ROOT = PROJECT_ROOT / "data" / "codex_pdf_analysis"
+RUNS_INDEX_FRESH_TTL_SECONDS = 60.0
+
+
+def _cache_root() -> Path:
+    if has_app_context():
+        configured = current_app.config.get("CODEX_PDF_ANALYSIS_CACHE_ROOT")
+        if configured:
+            root = Path(configured)
+            return root if root.is_absolute() else (PROJECT_ROOT / root)
+    return DEFAULT_CACHE_ROOT
+
+
+_SNAPSHOT_STORE = SnapshotCacheStore(
+    namespace="codex:pdf",
+    root_getter=_cache_root,
+    cache_version=1,
+    max_memory_entries=16,
+)
 
 
 SUBMISSION_SCHEMA = "codex-pdf-analysis/v2"
@@ -673,6 +702,15 @@ def save_codex_pdf_analysis(user_id: int, submission: Any) -> CodexPdfAnalysisRu
             for row in data["section_sources"]
         )
         db.session.commit()
+        try:
+            history_row = run.to_history_dict()
+            _SNAPSHOT_STORE.upsert_index_entry(
+                user_id=int(user_id),
+                row=history_row,
+                cached_at=time.time(),
+            )
+        except Exception:
+            pass
         return run
     except IntegrityError as exc:
         db.session.rollback()
@@ -690,100 +728,205 @@ def save_codex_pdf_analysis(user_id: int, submission: Any) -> CodexPdfAnalysisRu
         raise
 
 
-def list_codex_pdf_analysis_runs(user_id: int, *, page: int, per_page: int):
-    query = CodexPdfAnalysisRun.query.filter_by(user_id=user_id)
-    total = query.count()
-    runs = (
-        query.order_by(CodexPdfAnalysisRun.created_at.desc(), CodexPdfAnalysisRun.id.desc())
-        .offset((page - 1) * per_page)
-        .limit(per_page)
-        .all()
+def _is_live_cache_enabled() -> bool:
+    override = os.environ.get("CODEX_PDF_ANALYSIS_CACHE_ENABLED")
+    if override is not None:
+        return str(override).strip().lower() in {"1", "true", "yes", "on"}
+    if has_app_context() and current_app.config.get("TESTING"):
+        return False
+    return has_app_context() and db.engine.dialect.name == "postgresql"
+
+
+def _run_db_with_retry(callback):
+    from services.runtime_guard import is_retryable_db_error, release_db_session_quietly
+
+    for attempt in range(2):
+        try:
+            return callback()
+        except Exception as exc:
+            if attempt or not is_retryable_db_error(exc):
+                raise
+            logger.warning("codex_pdf_analysis DB read invalidated; retrying once error=%s", type(exc).__name__)
+            release_db_session_quietly()
+    return None
+
+
+def _schedule_runs_index_refresh(app, *, user_id: int) -> None:
+    def _runner():
+        try:
+            with app.app_context():
+                try:
+                    rows, _total = list_codex_pdf_analysis_runs(
+                        user_id,
+                        page=1,
+                        per_page=20,
+                        force_refresh=True,
+                    )
+                    if rows:
+                        get_codex_pdf_analysis_detail(user_id, rows[0]["id"])
+                finally:
+                    from services.runtime_guard import release_db_session_quietly
+
+                    release_db_session_quietly()
+        except Exception:
+            pass
+
+    _SNAPSHOT_STORE.try_schedule_refresh(
+        user_id=user_id,
+        target_fn=_runner,
+        thread_name=f"codex-pdf-runs-refresh-{user_id}",
     )
-    return [run.to_history_dict() for run in runs], total
 
 
-def get_codex_pdf_analysis_detail(user_id: int, run_id: str):
-    run = CodexPdfAnalysisRun.query.filter_by(user_id=user_id, id=run_id).first()
-    if run is None:
-        return None
+def list_codex_pdf_analysis_runs(
+    user_id: int,
+    *,
+    page: int,
+    per_page: int,
+    force_refresh: bool = False,
+):
+    live_cache = _is_live_cache_enabled()
+    if page == 1 and not force_refresh and live_cache:
+        cached = _SNAPSHOT_STORE.get_index(user_id=int(user_id))
+        if cached is not None:
+            age = time.time() - float(cached.get("cached_at") or 0.0)
+            if (
+                age > RUNS_INDEX_FRESH_TTL_SECONDS
+                and has_app_context()
+                and not current_app.config.get("TESTING")
+            ):
+                _schedule_runs_index_refresh(
+                    current_app._get_current_object(),
+                    user_id=int(user_id),
+                )
+            return list(cached["rows"])[:per_page], int(cached.get("total") or len(cached["rows"]))
 
-    sources = CodexPdfAnalysisSource.query.filter_by(run_id=run.id).order_by(CodexPdfAnalysisSource.id).all()
-    source_by_id = {row.id: row for row in sources}
-    sections = CodexPdfAnalysisSection.query.filter_by(run_id=run.id).order_by(CodexPdfAnalysisSection.ordinal).all()
-    section_by_id = {row.id: row for row in sections}
-    candidates = CodexPdfAnalysisCandidate.query.filter_by(run_id=run.id).order_by(CodexPdfAnalysisCandidate.ordinal).all()
-    candidate_by_id = {row.id: row for row in candidates}
-    section_source_rows = CodexPdfAnalysisSectionSource.query.filter_by(run_id=run.id).order_by(CodexPdfAnalysisSectionSource.id).all()
-    candidate_source_rows = CodexPdfAnalysisCandidateSource.query.filter_by(run_id=run.id).order_by(CodexPdfAnalysisCandidateSource.id).all()
-    section_sources_by_id: dict[int, list[dict[str, Any]]] = {row.id: [] for row in sections}
-    candidate_sources_by_id: dict[int, list[dict[str, Any]]] = {row.id: [] for row in candidates}
-    for link in section_source_rows:
-        source = source_by_id.get(link.source_id)
-        if source is not None:
-            section_sources_by_id[link.section_id].append(link.to_dict(source))
-    for link in candidate_source_rows:
-        source = source_by_id.get(link.source_id)
-        if source is not None:
-            candidate_sources_by_id[link.candidate_id].append(link.to_dict(source))
+    def _query_db():
+        query = CodexPdfAnalysisRun.query.filter_by(user_id=user_id)
+        runs = (
+            query.order_by(CodexPdfAnalysisRun.created_at.desc(), CodexPdfAnalysisRun.id.desc())
+            .offset((page - 1) * per_page)
+            .limit(per_page)
+            .all()
+        )
+        if page == 1 and len(runs) < per_page:
+            total_count = len(runs)
+        else:
+            total_count = query.count()
+        return [run.to_history_dict() for run in runs], total_count
 
-    rankings = CodexPdfAnalysisRanking.query.filter_by(run_id=run.id).order_by(
-        CodexPdfAnalysisRanking.ranking_type,
-        CodexPdfAnalysisRanking.topic_name,
-        CodexPdfAnalysisRanking.rank,
-    ).all()
-    blocks = CodexPdfAnalysisBlock.query.join(CodexPdfAnalysisSection).filter(
-        CodexPdfAnalysisSection.run_id == run.id
-    ).order_by(CodexPdfAnalysisBlock.ordinal).all()
-    cells_by_block = {}
-    if blocks:
-        cells = CodexPdfAnalysisCell.query.join(CodexPdfAnalysisBlock).join(CodexPdfAnalysisSection).filter(
+    try:
+        items, total = _run_db_with_retry(_query_db)
+        if page == 1:
+            _SNAPSHOT_STORE.put_index(
+                user_id=int(user_id),
+                rows=items,
+                total=total,
+                cached_at=time.time(),
+            )
+        return items, total
+    except Exception as exc:
+        from services.runtime_guard import is_retryable_db_error
+
+        if is_retryable_db_error(exc) and page == 1:
+            stale = _SNAPSHOT_STORE.get_index(user_id=int(user_id))
+            if stale is not None:
+                logger.warning("codex_pdf runs DB unavailable; serving stale local cache user_id=%s", user_id)
+                return list(stale["rows"])[:per_page], int(stale.get("total") or len(stale["rows"]))
+        raise
+
+
+def get_codex_pdf_analysis_detail(user_id: int, run_id: str, *, force_refresh: bool = False):
+    if not force_refresh:
+        cached = _SNAPSHOT_STORE.get_detail(user_id=int(user_id), run_id=str(run_id))
+        if cached is not None:
+            return cached
+
+    def _query_detail():
+        run = CodexPdfAnalysisRun.query.filter_by(user_id=user_id, id=run_id).first()
+        if run is None:
+            return None
+
+        sources = CodexPdfAnalysisSource.query.filter_by(run_id=run.id).order_by(CodexPdfAnalysisSource.id).all()
+        source_by_id = {row.id: row for row in sources}
+        sections = CodexPdfAnalysisSection.query.filter_by(run_id=run.id).order_by(CodexPdfAnalysisSection.ordinal).all()
+        candidates = CodexPdfAnalysisCandidate.query.filter_by(run_id=run.id).order_by(CodexPdfAnalysisCandidate.ordinal).all()
+        section_source_rows = CodexPdfAnalysisSectionSource.query.filter_by(run_id=run.id).order_by(CodexPdfAnalysisSectionSource.id).all()
+        candidate_source_rows = CodexPdfAnalysisCandidateSource.query.filter_by(run_id=run.id).order_by(CodexPdfAnalysisCandidateSource.id).all()
+        section_sources_by_id: dict[int, list[dict[str, Any]]] = {row.id: [] for row in sections}
+        candidate_sources_by_id: dict[int, list[dict[str, Any]]] = {row.id: [] for row in candidates}
+        for link in section_source_rows:
+            source = source_by_id.get(link.source_id)
+            if source is not None:
+                section_sources_by_id[link.section_id].append(link.to_dict(source))
+        for link in candidate_source_rows:
+            source = source_by_id.get(link.source_id)
+            if source is not None:
+                candidate_sources_by_id[link.candidate_id].append(link.to_dict(source))
+
+        rankings = CodexPdfAnalysisRanking.query.filter_by(run_id=run.id).order_by(
+            CodexPdfAnalysisRanking.ranking_type,
+            CodexPdfAnalysisRanking.topic_name,
+            CodexPdfAnalysisRanking.rank,
+        ).all()
+        blocks = CodexPdfAnalysisBlock.query.join(CodexPdfAnalysisSection).filter(
             CodexPdfAnalysisSection.run_id == run.id
-        ).order_by(CodexPdfAnalysisCell.row_no, CodexPdfAnalysisCell.column_no)
-        for cell in cells:
-            rows = cells_by_block.setdefault(cell.block_id, {})
-            rows.setdefault(cell.row_no, []).append(cell.number_value if cell.number_value is not None else cell.text_value)
-    blocks_by_section = {}
-    for block in blocks:
-        rows = cells_by_block.get(block.id, {})
-        blocks_by_section.setdefault(block.section_id, []).append({
-            "kind": block.kind, "title": block.title, "text": block.content_text,
-            "value": block.number_value, "unit": block.unit, "ranking_type": block.ranking_type,
-            "columns": rows.get(0, []), "rows": [row for number, row in rows.items() if number],
-        })
+        ).order_by(CodexPdfAnalysisBlock.ordinal).all()
+        cells_by_block = {}
+        if blocks:
+            cells = CodexPdfAnalysisCell.query.join(CodexPdfAnalysisBlock).join(CodexPdfAnalysisSection).filter(
+                CodexPdfAnalysisSection.run_id == run.id
+            ).order_by(CodexPdfAnalysisCell.row_no, CodexPdfAnalysisCell.column_no)
+            for cell in cells:
+                rows = cells_by_block.setdefault(cell.block_id, {})
+                rows.setdefault(cell.row_no, []).append(cell.number_value if cell.number_value is not None else cell.text_value)
+        blocks_by_section = {}
+        for block in blocks:
+            rows = cells_by_block.get(block.id, {})
+            blocks_by_section.setdefault(block.section_id, []).append({
+                "kind": block.kind, "title": block.title, "text": block.content_text,
+                "value": block.number_value, "unit": block.unit, "ranking_type": block.ranking_type,
+                "columns": rows.get(0, []), "rows": [row for number, row in rows.items() if number],
+            })
 
-    def serialize_section(row):
-        section = row.to_dict()
-        section["sources"] = section_sources_by_id[row.id]
-        section["blocks"] = blocks_by_section.get(row.id, [])
-        if section["blocks"]:
-            section.pop("body_text", None)
-        return section
+        def serialize_section(row):
+            section = row.to_dict()
+            section["sources"] = section_sources_by_id[row.id]
+            section["blocks"] = blocks_by_section.get(row.id, [])
+            if section["blocks"]:
+                section.pop("body_text", None)
+            return section
 
-    return {
-        "run": run.to_detail_dict(),
-        "sections": [serialize_section(row) for row in sections],
-        "sources": [row.to_dict() for row in sources],
-        "topics": [
-            row.to_dict()
-            for row in CodexPdfAnalysisTopic.query.filter_by(run_id=run.id).order_by(
-                CodexPdfAnalysisTopic.classification_scope,
-                CodexPdfAnalysisTopic.rank,
-            ).all()
-        ],
-        "rankings": [
-            row.to_dict(source_by_id[row.source_id])
-            for row in rankings
-            if row.source_id in source_by_id
-        ],
-        "targets": [
-            row.to_dict()
-            for row in CodexPdfAnalysisTarget.query.filter_by(run_id=run.id).order_by(
-                CodexPdfAnalysisTarget.total_download_count.desc(),
-                CodexPdfAnalysisTarget.display_name,
-            ).all()
-        ],
-        "candidates": [
-            {**row.to_dict(), "sources": candidate_sources_by_id[row.id]}
-            for row in candidates
-        ],
-    }
+        return {
+            "run": run.to_detail_dict(),
+            "sections": [serialize_section(row) for row in sections],
+            "sources": [row.to_dict() for row in sources],
+            "topics": [
+                row.to_dict()
+                for row in CodexPdfAnalysisTopic.query.filter_by(run_id=run.id).order_by(
+                    CodexPdfAnalysisTopic.classification_scope,
+                    CodexPdfAnalysisTopic.rank,
+                ).all()
+            ],
+            "rankings": [
+                row.to_dict(source_by_id[row.source_id])
+                for row in rankings
+                if row.source_id in source_by_id
+            ],
+            "targets": [
+                row.to_dict()
+                for row in CodexPdfAnalysisTarget.query.filter_by(run_id=run.id).order_by(
+                    CodexPdfAnalysisTarget.total_download_count.desc(),
+                    CodexPdfAnalysisTarget.display_name,
+                ).all()
+            ],
+            "candidates": [
+                {**row.to_dict(), "sources": candidate_sources_by_id[row.id]}
+                for row in candidates
+            ],
+        }
+
+    detail = _run_db_with_retry(_query_detail)
+    if detail is not None and detail["run"].get("status") == "completed":
+        _SNAPSHOT_STORE.put_detail(user_id=int(user_id), run_id=str(run_id), detail=detail)
+    return detail

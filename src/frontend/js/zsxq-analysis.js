@@ -1,12 +1,46 @@
 (() => {
+    const SUPPORTED_KINDS = ['pdf', 'audio', 'audio-pdf'];
+    const KIND_META = {
+        pdf: {
+            label: 'PDF 资料',
+            shortLabel: 'PDF',
+            uploadHint: '支持 zsxq-list-export/v1。当前只分析 PDF 清单元数据，不读取 PDF 正文。',
+            countLabel: 'PDF 数量',
+        },
+        audio: {
+            label: '音频资料',
+            shortLabel: '音频',
+            uploadHint: '支持 zsxq-list-export/v1。当前只分析音频清单元数据，不读取音频转写。',
+            countLabel: '音频数量',
+        },
+        'audio-pdf': {
+            label: '音频PDF热度',
+            shortLabel: '音频PDF热度',
+            uploadHint: '支持 zsxq-list-export/v1（可通过插件「音频PDF热度」直接推送，或手动上传 JSON）。',
+            countLabel: '调研纪要 PDF',
+        },
+    };
+
     const state = {
         kind: 'pdf',
         selectedFile: null,
         historyPage: 1,
         historyPerPage: 20,
         historyPagination: null,
+        itemsPage: 1,
+        itemsPerPage: 50,
+        itemsPagination: null,
+        itemsSort: 'downloads',
+        itemsStatus: '',
+        itemsQuery: '',
+        itemsMinDownloads: '',
+        itemsDateFrom: '',
+        itemsDateTo: '',
         historyByKind: new Map(),
+        historyPaginationByKind: new Map(),
         currentRunByKind: new Map(),
+        runItemsById: new Map(),
+        pendingRunIdByKind: new Map(),
         charts: new Map(),
         requestSerial: 0,
         detailRequestSerial: 0,
@@ -15,11 +49,17 @@
     };
 
     const elements = {};
+    let searchTimer = null;
 
     document.addEventListener('DOMContentLoaded', () => {
         cacheElements();
         bindEvents();
-        switchKind('pdf');
+        applyDatePreset('2d', { reload: false });
+        const params = new URLSearchParams(window.location?.search || '');
+        const initialKind = SUPPORTED_KINDS.includes(params.get('kind')) ? params.get('kind') : 'pdf';
+        const initialRunId = params.get('run_id');
+        if (initialRunId) state.pendingRunIdByKind.set(initialKind, initialRunId);
+        switchKind(initialKind);
     });
 
     function cacheElements() {
@@ -33,7 +73,10 @@
             'analysis-top-item-table', 'analysis-run-id', 'analysis-run-hash',
             'analysis-run-version', 'history-title', 'history-count', 'analysis-history-list',
             'history-prev-button', 'history-next-button', 'history-pagination-label',
-            'load-items-button',
+            'load-items-button', 'items-total-count', 'items-search-input', 'items-status-filter',
+            'items-min-downloads', 'items-sort-select', 'items-per-page-select',
+            'items-date-from', 'items-date-to',
+            'items-prev-button', 'items-next-button', 'items-pagination-label',
         ].forEach((id) => { elements[id] = document.getElementById(id); });
     }
 
@@ -66,16 +109,149 @@
         elements['history-prev-button'].addEventListener('click', () => changeHistoryPage(-1));
         elements['history-next-button'].addEventListener('click', () => changeHistoryPage(1));
         elements['download-source-button'].addEventListener('click', downloadCurrentSource);
-        elements['load-items-button'].addEventListener('click', loadCurrentItems);
+        elements['load-items-button'].addEventListener('click', () => loadCurrentItems());
+        elements['items-prev-button']?.addEventListener('click', () => changeItemsPage(-1));
+        elements['items-next-button']?.addEventListener('click', () => changeItemsPage(1));
+        elements['items-sort-select']?.addEventListener('change', () => {
+            state.itemsSort = elements['items-sort-select'].value || 'downloads';
+            state.itemsPage = 1;
+            refreshItemsView();
+        });
+        elements['items-status-filter']?.addEventListener('change', () => {
+            state.itemsStatus = elements['items-status-filter'].value || '';
+            state.itemsPage = 1;
+            refreshItemsView();
+        });
+        elements['items-per-page-select']?.addEventListener('change', () => {
+            state.itemsPerPage = Number(elements['items-per-page-select'].value) || 50;
+            state.itemsPage = 1;
+            refreshItemsView();
+        });
+        const onDateInputChange = () => {
+            state.itemsDateFrom = elements['items-date-from']?.value?.trim() || '';
+            state.itemsDateTo = elements['items-date-to']?.value?.trim() || '';
+            syncPresetHighlight();
+            state.itemsPage = 1;
+            refreshItemsView();
+        };
+        elements['items-date-from']?.addEventListener('change', onDateInputChange);
+        elements['items-date-to']?.addEventListener('change', onDateInputChange);
+        document.querySelectorAll('[data-date-preset]').forEach((button) => {
+            button.addEventListener('click', () => applyDatePreset(button.dataset.datePreset));
+        });
+        const scheduleItemFilterReload = () => {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(() => {
+                state.itemsQuery = elements['items-search-input']?.value?.trim() || '';
+                state.itemsMinDownloads = elements['items-min-downloads']?.value?.trim() || '';
+                state.itemsPage = 1;
+                refreshItemsView();
+            }, 150);
+        };
+        elements['items-search-input']?.addEventListener('input', scheduleItemFilterReload);
+        elements['items-min-downloads']?.addEventListener('input', scheduleItemFilterReload);
+        elements['analysis-top-item-table']?.addEventListener('click', async (event) => {
+            const resetBtn = event.target.closest('[data-reset-items-filters]');
+            if (resetBtn) {
+                resetAllItemFilters();
+                return;
+            }
+            const sortBtn = event.target.closest('[data-sort-toggle]');
+            if (sortBtn) {
+                toggleColumnSort(sortBtn.dataset.sortToggle);
+                return;
+            }
+            const copyBtn = event.target.closest('[data-copy-name]');
+            if (copyBtn) {
+                const name = copyBtn.dataset.copyName || '';
+                try {
+                    if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(name);
+                    copyBtn.textContent = '已复制';
+                    setTimeout(() => { copyBtn.textContent = '复制'; }, 1200);
+                } catch {
+                    setStatus('复制失败，请手动复制文件名。', 'error');
+                }
+            }
+        });
+    }
+
+    function localDateString(offsetDays = 0) {
+        const now = new Date();
+        now.setDate(now.getDate() + offsetDays);
+        const year = now.getFullYear();
+        const month = String(now.getMonth() + 1).padStart(2, '0');
+        const day = String(now.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+    }
+
+    function presetDateRange(preset) {
+        if (preset === '1d') return [localDateString(0), localDateString(0)];
+        if (preset === '2d') return [localDateString(-1), localDateString(0)];
+        if (preset === '3d') return [localDateString(-2), localDateString(0)];
+        if (preset === '7d') return [localDateString(-6), localDateString(0)];
+        if (preset === 'all') return ['', ''];
+        return null;
+    }
+
+    function syncPresetHighlight() {
+        const from = state.itemsDateFrom || '';
+        const to = state.itemsDateTo || '';
+        document.querySelectorAll('[data-date-preset]').forEach((button) => {
+            const range = presetDateRange(button.dataset.datePreset);
+            const active = Boolean(range && range[0] === from && range[1] === to);
+            button.classList.toggle('is-active', active);
+        });
+    }
+
+    function applyDatePreset(preset, { reload = true } = {}) {
+        const range = presetDateRange(preset);
+        if (!range) return;
+        state.itemsDateFrom = range[0];
+        state.itemsDateTo = range[1];
+        if (elements['items-date-from']) elements['items-date-from'].value = range[0];
+        if (elements['items-date-to']) elements['items-date-to'].value = range[1];
+        syncPresetHighlight();
+        state.itemsPage = 1;
+        if (reload) refreshItemsView();
+    }
+
+    function resetAllItemFilters() {
+        state.itemsQuery = '';
+        state.itemsStatus = '';
+        state.itemsMinDownloads = '';
+        if (elements['items-search-input']) elements['items-search-input'].value = '';
+        if (elements['items-status-filter']) elements['items-status-filter'].value = '';
+        if (elements['items-min-downloads']) elements['items-min-downloads'].value = '';
+        applyDatePreset('all', { reload: true });
+    }
+
+    function toggleColumnSort(column) {
+        const toggles = {
+            downloads: state.itemsSort === 'downloads' ? 'downloads_asc' : 'downloads',
+            upload_time: state.itemsSort === 'latest' ? 'oldest' : 'latest',
+            size: state.itemsSort === 'size_desc' ? 'size_asc' : 'size_desc',
+            duration: state.itemsSort === 'duration_desc' ? 'duration_asc' : 'duration_desc',
+        };
+        const nextSort = toggles[column];
+        if (!nextSort) return;
+        state.itemsSort = nextSort;
+        if (elements['items-sort-select']) {
+            const hasOption = [...elements['items-sort-select'].options].some(o => o.value === nextSort);
+            if (hasOption) elements['items-sort-select'].value = nextSort;
+        }
+        state.itemsPage = 1;
+        refreshItemsView();
     }
 
     function switchKind(kind) {
-        if (!['pdf', 'audio'].includes(kind)) return;
+        if (!SUPPORTED_KINDS.includes(kind)) return;
         state.requestSerial += 1;
         state.detailRequestSerial += 1;
         state.itemsRequestSerial += 1;
         state.kind = kind;
         state.historyPage = 1;
+        state.itemsPage = 1;
+        state.itemsPagination = null;
         state.selectedFile = null;
         elements['analysis-file-input'].value = '';
         setSelectedFile(null);
@@ -85,15 +261,27 @@
             button.classList.toggle('is-active', active);
             button.setAttribute('aria-selected', String(active));
         });
-        const isAudio = kind === 'audio';
-        elements['active-kind-label'].textContent = isAudio ? '音频资料' : 'PDF 资料';
-        elements['upload-title'].textContent = `上传${isAudio ? '音频' : 'PDF'} Tab 的 JSON`;
-        elements['upload-hint'].textContent = isAudio
-            ? '支持 zsxq-list-export/v1。当前只分析音频清单元数据，不读取音频转写。'
-            : '支持 zsxq-list-export/v1。当前只分析 PDF 清单元数据，不读取 PDF 正文。';
-        elements['history-title'].textContent = `当前 Tab 的${isAudio ? '音频' : 'PDF'}分析批次`;
-        renderCurrent(state.currentRunByKind.get(kind) || null);
-        loadHistory();
+        const meta = KIND_META[kind] || KIND_META.pdf;
+        elements['active-kind-label'].textContent = meta.label;
+        elements['upload-title'].textContent = `上传${meta.shortLabel} Tab 的 JSON`;
+        elements['upload-hint'].textContent = meta.uploadHint;
+        elements['history-title'].textContent = `当前 Tab 的${meta.shortLabel}分析批次`;
+        const existingRun = state.currentRunByKind.get(kind) || null;
+        renderCurrent(existingRun);
+        if (existingRun?.run?.id && !state.runItemsById.has(existingRun.run.id)) {
+            loadCurrentItems();
+        }
+        const pendingRunId = state.pendingRunIdByKind.get(kind);
+        if (pendingRunId) {
+            state.pendingRunIdByKind.delete(kind);
+            loadRunDetail(pendingRunId);
+        }
+        const cachedHistory = state.historyByKind.get(kind);
+        if (cachedHistory) {
+            state.historyPagination = state.historyPaginationByKind.get(kind) || null;
+            renderHistory(cachedHistory, state.historyPagination);
+        }
+        loadHistory({ autoOpen: !pendingRunId && !existingRun, silent: Boolean(cachedHistory) });
     }
 
     function setSelectedFile(file) {
@@ -133,9 +321,14 @@
             if (serial !== state.requestSerial || kindAtRequest !== state.kind) return;
             const detail = payload.data;
             state.currentRunByKind.set(kindAtRequest, detail);
+            if (detail?.run?.id && Array.isArray(detail.items)) {
+                state.runItemsById.set(detail.run.id, detail.items);
+            }
+            state.itemsPage = 1;
             renderCurrent(detail);
             setStatus('分析完成，已生成新的独立批次。', 'success');
-            await loadHistory();
+            if (!state.runItemsById.has(detail?.run?.id)) loadCurrentItems();
+            await loadHistory({ autoOpen: false, silent: true });
         } catch (error) {
             if (serial !== state.requestSerial || kindAtRequest !== state.kind) return;
             setStatus(error.message || '分析失败，请稍后重试。', 'error');
@@ -144,16 +337,18 @@
         }
     }
 
-    async function loadHistory() {
+    async function loadHistory({ autoOpen = true, silent = false } = {}) {
         const kindAtRequest = state.kind;
         const pageAtRequest = state.historyPage;
         const serial = ++state.historyRequestSerial;
+        const includeLatest = Boolean(autoOpen && pageAtRequest === 1 && !state.currentRunByKind.get(kindAtRequest));
         const params = new URLSearchParams({
             kind: kindAtRequest,
             page: String(pageAtRequest),
             per_page: String(state.historyPerPage),
         });
-        renderHistoryLoading();
+        if (includeLatest) params.set('include_latest', '1');
+        if (!silent) renderHistoryLoading();
         try {
             const response = await fetch(`${apiBaseUrl()}/zsxq-analysis/runs?${params}`, {
                 credentials: 'include',
@@ -165,7 +360,22 @@
             const data = payload.data || {};
             state.historyByKind.set(kindAtRequest, data.items || []);
             state.historyPagination = data.pagination || null;
+            state.historyPaginationByKind.set(kindAtRequest, state.historyPagination);
             renderHistory(data.items || [], data.pagination || null);
+            const latestDetail = data.latest_detail;
+            if (autoOpen && pageAtRequest === 1 && !state.currentRunByKind.get(kindAtRequest)) {
+                if (latestDetail?.run?.id && latestDetail.run.kind === kindAtRequest) {
+                    state.currentRunByKind.set(kindAtRequest, latestDetail);
+                    if (Array.isArray(latestDetail.items)) {
+                        state.runItemsById.set(latestDetail.run.id, latestDetail.items);
+                    }
+                    state.itemsPage = 1;
+                    renderCurrent(latestDetail);
+                    if (!state.runItemsById.has(latestDetail.run.id)) loadCurrentItems();
+                } else if ((data.items || []).length > 0) {
+                    loadRunDetail(data.items[0].id);
+                }
+            }
         } catch (error) {
             if (serial !== state.historyRequestSerial || kindAtRequest !== state.kind || pageAtRequest !== state.historyPage) return;
             elements['analysis-history-list'].innerHTML = '';
@@ -181,7 +391,7 @@
         const serial = ++state.detailRequestSerial;
         setStatus('正在打开历史批次…');
         try {
-            const response = await fetch(`${apiBaseUrl()}/zsxq-analysis/runs/${encodeURIComponent(runId)}`, {
+            const response = await fetch(`${apiBaseUrl()}/zsxq-analysis/runs/${encodeURIComponent(runId)}?include_items=1`, {
                 credentials: 'include',
                 headers: authHeaders(),
             });
@@ -190,8 +400,13 @@
             if (!response.ok || !payload.success) throw new Error(payload?.error?.message || '批次读取失败');
             if (payload.data?.run?.kind !== kindAtRequest) throw new Error('该批次不属于当前 Tab');
             state.currentRunByKind.set(kindAtRequest, payload.data);
+            if (Array.isArray(payload.data?.items)) {
+                state.runItemsById.set(runId, payload.data.items);
+            }
+            state.itemsPage = 1;
             renderCurrent(payload.data);
             setStatus('已打开历史批次。', 'success');
+            if (!state.runItemsById.has(runId)) loadCurrentItems();
         } catch (error) {
             if (serial !== state.detailRequestSerial || kindAtRequest !== state.kind) return;
             setStatus(error.message || '批次读取失败，请稍后重试。', 'error');
@@ -229,6 +444,116 @@
         }
     }
 
+    function hasActiveItemFilters() {
+        return Boolean(
+            (elements['items-search-input']?.value?.trim() ?? state.itemsQuery)
+            || (elements['items-status-filter']?.value ?? state.itemsStatus)
+            || (elements['items-min-downloads']?.value?.trim() ?? state.itemsMinDownloads) !== ''
+            || (elements['items-date-from']?.value?.trim() ?? state.itemsDateFrom)
+            || (elements['items-date-to']?.value?.trim() ?? state.itemsDateTo)
+        );
+    }
+
+    function refreshItemsView() {
+        const runId = state.currentRunByKind.get(state.kind)?.run?.id;
+        if (!runId) return;
+        if (state.runItemsById.has(runId)) {
+            applyClientItemFilters();
+            return;
+        }
+        loadCurrentItems();
+    }
+
+    function itemUploadDateKey(item) {
+        const raw = item?.upload_time || (item?.upload_time_text && item.upload_time_text !== '未知' ? item.upload_time_text : '');
+        const match = String(raw || '').trim().match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+        if (!match) return '';
+        return `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+    }
+
+    function itemUploadTimestamp(item) {
+        const raw = item?.upload_time || (item?.upload_time_text && item.upload_time_text !== '未知' ? item.upload_time_text : '');
+        if (!raw) return null;
+        const ts = Date.parse(String(raw).trim().replace(' ', 'T'));
+        return Number.isNaN(ts) ? null : ts;
+    }
+
+    function compareItemsBySort(a, b, sortVal) {
+        const dlDiff = (Number(b.download_count) || 0) - (Number(a.download_count) || 0);
+        const idxDiff = (Number(a.item_index) || 0) - (Number(b.item_index) || 0);
+        if (sortVal === 'downloads' || sortVal === 'downloads_desc') return dlDiff || idxDiff;
+        if (sortVal === 'downloads_asc') return -dlDiff || idxDiff;
+        if (sortVal === 'size_desc') return ((Number(b.file_size_bytes) || 0) - (Number(a.file_size_bytes) || 0)) || dlDiff || idxDiff;
+        if (sortVal === 'size_asc') return ((Number(a.file_size_bytes) || 0) - (Number(b.file_size_bytes) || 0)) || idxDiff;
+        if (sortVal === 'duration_desc') return ((Number(b.duration_seconds) || 0) - (Number(a.duration_seconds) || 0)) || dlDiff || idxDiff;
+        if (sortVal === 'duration_asc') return ((Number(a.duration_seconds) || 0) - (Number(b.duration_seconds) || 0)) || idxDiff;
+        if (sortVal === 'latest' || sortVal === 'upload_time_desc' || sortVal === 'oldest' || sortVal === 'upload_time_asc') {
+            const ta = itemUploadTimestamp(a);
+            const tb = itemUploadTimestamp(b);
+            if (ta === null && tb === null) return dlDiff || idxDiff;
+            if (ta === null) return 1;
+            if (tb === null) return -1;
+            const timeDiff = (sortVal === 'oldest' || sortVal === 'upload_time_asc') ? (ta - tb) : (tb - ta);
+            return timeDiff || dlDiff || idxDiff;
+        }
+        return idxDiff;
+    }
+
+    function applyClientItemFilters() {
+        const detail = state.currentRunByKind.get(state.kind);
+        const runId = detail?.run?.id;
+        if (!runId || !state.runItemsById.has(runId)) return false;
+        const allItems = state.runItemsById.get(runId) || [];
+        const sortVal = elements['items-sort-select']?.value || state.itemsSort || 'downloads';
+        const statusVal = elements['items-status-filter']?.value ?? state.itemsStatus ?? '';
+        const queryVal = (elements['items-search-input']?.value?.trim() ?? state.itemsQuery ?? '').toLowerCase();
+        const minDownloadsRaw = elements['items-min-downloads']?.value?.trim() ?? state.itemsMinDownloads ?? '';
+        const minDownloadsVal = minDownloadsRaw !== '' ? Number(minDownloadsRaw) : null;
+        const dateFromVal = elements['items-date-from']?.value?.trim() ?? state.itemsDateFrom ?? '';
+        const dateToVal = elements['items-date-to']?.value?.trim() ?? state.itemsDateTo ?? '';
+        const perPageVal = Math.max(1, Number(elements['items-per-page-select']?.value) || state.itemsPerPage || 50);
+
+        const filtered = allItems.filter((item) => {
+            if (statusVal && item.status !== statusVal) return false;
+            if (minDownloadsVal !== null && !Number.isNaN(minDownloadsVal) && (Number(item.download_count) || 0) < minDownloadsVal) {
+                return false;
+            }
+            if (queryVal) {
+                const haystack = `${item.name || ''} ${item.group_name || ''} ${item.topic_id || ''}`.toLowerCase();
+                if (!haystack.includes(queryVal)) return false;
+            }
+            if (dateFromVal || dateToVal) {
+                const dateKey = itemUploadDateKey(item);
+                if (!dateKey) return false;
+                if (dateFromVal && dateKey < dateFromVal) return false;
+                if (dateToVal && dateKey > dateToVal) return false;
+            }
+            return true;
+        });
+
+        filtered.sort((a, b) => compareItemsBySort(a, b, sortVal));
+        const total = filtered.length;
+        const pages = total ? Math.ceil(total / perPageVal) : 0;
+        const page = pages ? Math.min(Math.max(1, state.itemsPage || 1), pages) : 1;
+        state.itemsPage = page;
+        const start = (page - 1) * perPageVal;
+        const pagedItems = filtered.slice(start, start + perPageVal);
+        state.itemsPagination = {
+            page,
+            per_page: perPageVal,
+            total,
+            pages,
+            has_prev: page > 1,
+            has_next: page < pages,
+        };
+        renderTopItems(pagedItems, state.itemsPagination);
+        if (elements['load-items-button']) {
+            elements['load-items-button'].disabled = false;
+            elements['load-items-button'].textContent = '刷新明细';
+        }
+        return true;
+    }
+
     async function loadCurrentItems() {
         const detail = state.currentRunByKind.get(state.kind);
         const runId = detail?.run?.id;
@@ -244,7 +569,23 @@
         button.disabled = true;
         button.textContent = '正在读取…';
         try {
-            const params = new URLSearchParams({ page: '1', per_page: '50', sort: 'downloads' });
+            const sortVal = elements['items-sort-select']?.value || state.itemsSort || 'downloads';
+            const statusVal = elements['items-status-filter']?.value ?? state.itemsStatus ?? '';
+            const queryVal = elements['items-search-input']?.value?.trim() ?? state.itemsQuery ?? '';
+            const minDownloadsVal = elements['items-min-downloads']?.value?.trim() ?? state.itemsMinDownloads ?? '';
+            const dateFromVal = elements['items-date-from']?.value?.trim() ?? state.itemsDateFrom ?? '';
+            const dateToVal = elements['items-date-to']?.value?.trim() ?? state.itemsDateTo ?? '';
+            const perPageVal = Number(elements['items-per-page-select']?.value) || state.itemsPerPage || 50;
+            const params = new URLSearchParams({
+                page: String(state.itemsPage || 1),
+                per_page: String(perPageVal),
+                sort: sortVal,
+            });
+            if (statusVal) params.set('status', statusVal);
+            if (queryVal) params.set('q', queryVal);
+            if (minDownloadsVal !== '') params.set('min_downloads', minDownloadsVal);
+            if (dateFromVal) params.set('date_from', dateFromVal);
+            if (dateToVal) params.set('date_to', dateToVal);
             const response = await fetch(`${apiBaseUrl()}/zsxq-analysis/runs/${encodeURIComponent(runId)}/items?${params}`, {
                 credentials: 'include',
                 headers: authHeaders(),
@@ -252,7 +593,8 @@
             const payload = await readJson(response);
             if (!response.ok || !payload.success) throw new Error(payload?.error?.message || '文件列表读取失败');
             if (!ownsRequest()) return;
-            renderTopItems(payload.data?.items || []);
+            state.itemsPagination = payload.data?.pagination || null;
+            renderTopItems(payload.data?.items || [], state.itemsPagination);
             button.textContent = `已加载 ${payload.data?.items?.length || 0} 条文件`;
         } catch (error) {
             if (!ownsRequest()) return;
@@ -261,6 +603,14 @@
         } finally {
             if (ownsRequest()) button.disabled = false;
         }
+    }
+
+    function changeItemsPage(delta) {
+        const next = (state.itemsPage || 1) + delta;
+        const pages = state.itemsPagination?.pages || 1;
+        if (next < 1 || next > pages) return;
+        state.itemsPage = next;
+        refreshItemsView();
     }
 
     function renderCurrent(detail) {
@@ -273,33 +623,56 @@
             elements['analysis-keyword-list'].innerHTML = '';
             elements['analysis-topic-table'].innerHTML = '<div class="table-empty">暂无主题聚合</div>';
             elements['analysis-top-item-table'].innerHTML = '<div class="table-empty">暂无热度排行</div>';
+            if (elements['items-total-count']) elements['items-total-count'].textContent = '0 条';
+            if (elements['items-pagination-label']) elements['items-pagination-label'].textContent = '第 1 页';
+            if (elements['items-prev-button']) elements['items-prev-button'].disabled = true;
+            if (elements['items-next-button']) elements['items-next-button'].disabled = true;
             elements['analysis-run-id'].textContent = '-';
             elements['analysis-run-hash'].textContent = '-';
             elements['analysis-run-version'].textContent = '-';
             elements['download-source-button'].disabled = true;
             elements['load-items-button'].disabled = false;
-            elements['load-items-button'].textContent = '查看前 50 条文件';
+            elements['load-items-button'].textContent = '刷新明细';
             clearChart('trend');
             return;
         }
+        const meta = KIND_META[run.kind] || KIND_META.pdf;
         const isAudio = state.kind === 'audio';
+        const runStatusLabel = ({
+            completed: '分析完成',
+            queued: '后台队列入库中（已可查看）',
+            persisting: '正在写入数据库（已可查看）',
+        })[run.status] || run.status;
         elements['current-analysis-title'].textContent = run.source_filename || '未命名分析批次';
-        elements['current-analysis-meta'].textContent = `${formatDateTime(run.created_at)} · ${isAudio ? '音频' : 'PDF'} · ${run.status === 'completed' ? '分析完成' : run.status}`;
+        elements['current-analysis-meta'].textContent = `${formatDateTime(run.created_at)} · ${meta.shortLabel} · ${runStatusLabel}`;
         elements['download-source-button'].disabled = !run.source_available;
         elements['load-items-button'].disabled = false;
-        elements['load-items-button'].textContent = '查看前 50 条文件';
+        elements['load-items-button'].textContent = '刷新明细';
         elements['analysis-run-id'].textContent = run.id || '-';
         elements['analysis-run-hash'].textContent = run.source_sha256_prefix || '-';
         elements['analysis-run-version'].textContent = run.analysis_version || '-';
         renderMetrics(run);
         renderKeywords(detail.keywords || []);
         renderTopics(detail.topics || []);
-        renderTopItems(detail.top_items || []);
+        if (Array.isArray(detail.items)) {
+            state.runItemsById.set(run.id, detail.items);
+        }
+        if (!applyClientItemFilters()) {
+            renderTopItems(detail.top_items || [], {
+                page: 1,
+                per_page: (detail.top_items || []).length || 20,
+                total: run.item_count || (detail.top_items || []).length,
+                pages: 1,
+                has_prev: false,
+                has_next: false,
+            });
+        }
         renderTrend(detail.timeline || [], isAudio);
         document.querySelectorAll('.history-row').forEach((row) => row.classList.toggle('is-current', row.dataset.runId === run.id));
     }
 
     function renderMetrics(run) {
+        const meta = KIND_META[run.kind] || KIND_META.pdf;
         const isAudio = state.kind === 'audio';
         const durationBuckets = Object.fromEntries(
             (run.duration_distribution || []).map((bucket) => [bucket.key, Number(bucket.count) || 0]),
@@ -315,7 +688,7 @@
                 ['数据日期', formatPeriod(run.period_start, run.period_end), '来源 uploadTime'],
             ]
             : [
-                ['PDF 数量', formatNumber(run.item_count), `${formatNumber(run.done_count)} 已下载`],
+                [meta.countLabel, formatNumber(run.item_count), `${formatNumber(run.done_count)} 已下载`],
                 ['主题数', formatNumber(run.unique_topic_count), '按 topicId 聚合'],
                 ['下载总数', formatNumber(run.total_download_count), `最高 ${formatNumber(run.download_count_max)}`],
                 ['平均热度', formatDecimal(run.download_count_avg), `中位 ${formatDecimal(run.download_count_median)}`],
@@ -385,26 +758,109 @@
         root.appendChild(table);
     }
 
-    function renderTopItems(items) {
+    function sortArrow(column) {
+        if (column === 'downloads') {
+            if (state.itemsSort === 'downloads' || state.itemsSort === 'downloads_desc') return ' ↓';
+            if (state.itemsSort === 'downloads_asc') return ' ↑';
+        }
+        if (column === 'upload_time') {
+            if (state.itemsSort === 'latest' || state.itemsSort === 'upload_time_desc') return ' ↓';
+            if (state.itemsSort === 'oldest' || state.itemsSort === 'upload_time_asc') return ' ↑';
+        }
+        if (column === 'size') {
+            if (state.itemsSort === 'size_desc') return ' ↓';
+            if (state.itemsSort === 'size_asc') return ' ↑';
+        }
+        if (column === 'duration') {
+            if (state.itemsSort === 'duration_desc') return ' ↓';
+            if (state.itemsSort === 'duration_asc') return ' ↑';
+        }
+        return '';
+    }
+
+    function formatUploadDisplay(item) {
+        if (item.upload_time_text && item.upload_time_text !== '未知') {
+            return item.upload_time_text.replace('T', ' ').slice(0, 16);
+        }
+        return item.upload_time ? formatDateTime(item.upload_time) : '-';
+    }
+
+    function renderTopItems(items, pagination = null) {
         const root = elements['analysis-top-item-table'];
         root.innerHTML = '';
+        const total = pagination?.total ?? items.length;
+        const page = pagination?.page || 1;
+        const perPage = pagination?.per_page || items.length || 50;
+        const pages = pagination?.pages || 1;
+        const unfilteredTotal = state.currentRunByKind.get(state.kind)?.run?.item_count;
+        const showFilteredRatio = typeof unfilteredTotal === 'number' && hasActiveItemFilters() && total !== unfilteredTotal;
+        if (elements['items-total-count']) {
+            elements['items-total-count'].textContent = showFilteredRatio
+                ? `筛出 ${formatNumber(total)} / 共 ${formatNumber(unfilteredTotal)} 条`
+                : `${formatNumber(total)} 条`;
+        }
+        if (elements['items-pagination-label']) {
+            elements['items-pagination-label'].textContent = `第 ${page} / ${Math.max(1, pages)} 页（共 ${formatNumber(total)} 条）`;
+        }
+        if (elements['items-prev-button']) elements['items-prev-button'].disabled = !pagination?.has_prev;
+        if (elements['items-next-button']) elements['items-next-button'].disabled = !pagination?.has_next;
+
         if (!items.length) {
-            root.innerHTML = '<div class="table-empty">暂无代表文件</div>';
+            root.innerHTML = hasActiveItemFilters()
+                ? '<div class="table-empty">当前筛选条件下暂无明细数据 <button type="button" class="table-action-button" data-reset-items-filters>查看全部日期</button></div>'
+                : '<div class="table-empty">当前筛选条件下暂无明细数据</div>';
             return;
         }
+        const isAudio = state.kind === 'audio';
         const table = document.createElement('table');
-        table.className = 'analysis-table';
-        table.innerHTML = `<thead><tr><th>文件</th><th>下载</th><th>状态</th><th>${state.kind === 'audio' ? '时长' : '大小'}</th></tr></thead><tbody></tbody>`;
+        table.className = 'analysis-table items-table';
+        const downloadsSortActive = ['downloads', 'downloads_desc', 'downloads_asc'].includes(state.itemsSort);
+        const timeSortActive = ['latest', 'oldest', 'upload_time_desc', 'upload_time_asc'].includes(state.itemsSort);
+        const sizeSortActive = ['size_desc', 'size_asc'].includes(state.itemsSort);
+        const durationSortActive = ['duration_desc', 'duration_asc'].includes(state.itemsSort);
+        table.innerHTML = `<thead><tr>
+            <th>#</th>
+            <th>文件标题</th>
+            <th><button type="button" class="table-sort-btn${timeSortActive ? ' is-active' : ''}" data-sort-toggle="upload_time">上传时间${sortArrow('upload_time')}</button></th>
+            <th><button type="button" class="table-sort-btn${downloadsSortActive ? ' is-active' : ''}" data-sort-toggle="downloads">下载量${sortArrow('downloads')}</button></th>
+            <th>${isAudio
+                ? `<button type="button" class="table-sort-btn${durationSortActive ? ' is-active' : ''}" data-sort-toggle="duration">时长${sortArrow('duration')}</button>`
+                : `<button type="button" class="table-sort-btn${sizeSortActive ? ' is-active' : ''}" data-sort-toggle="size">大小${sortArrow('size')}</button>`}</th>
+            <th>状态</th>
+            <th>星球</th>
+            <th>操作</th>
+        </tr></thead><tbody></tbody>`;
         const body = table.querySelector('tbody');
-        items.slice(0, 12).forEach((item) => {
+        const offset = (page - 1) * perPage;
+        items.forEach((item, index) => {
             const row = document.createElement('tr');
-            row.innerHTML = '<td class="name-cell"></td><td></td><td><span class="status-pill"></span></td><td></td>';
-            row.children[0].textContent = item.name || '-';
-            row.children[1].textContent = formatNumber(item.download_count);
+            const downloads = Number(item.download_count) || 0;
+            const heatClass = downloads >= 30 ? ' is-hot' : downloads >= 25 ? ' is-warm' : '';
+            row.innerHTML = `
+                <td class="num-cell"></td>
+                <td class="item-title-cell"><strong></strong><small class="item-meta-sub"></small></td>
+                <td class="num-cell"></td>
+                <td class="num-cell"><span class="heat-badge${heatClass}"></span></td>
+                <td class="num-cell"></td>
+                <td><span class="status-pill"></span></td>
+                <td></td>
+                <td><button type="button" class="copy-name-btn">复制</button></td>`;
+            row.children[0].textContent = String(offset + index + 1);
+            const titleEl = row.children[1].querySelector('strong');
+            titleEl.textContent = item.name || '-';
+            titleEl.title = item.name || '';
+            const subParts = [];
+            if (item.topic_id) subParts.push(`话题 ${item.topic_id}`);
+            if (item.is_duplicate_file) subParts.push('重复文件');
+            row.children[1].querySelector('.item-meta-sub').textContent = subParts.join(' · ');
+            row.children[2].textContent = formatUploadDisplay(item);
+            row.querySelector('.heat-badge').textContent = formatNumber(downloads);
+            row.children[4].textContent = isAudio ? formatDuration(item.duration_seconds) : formatBytes(item.file_size_bytes);
             const status = row.querySelector('.status-pill');
             status.textContent = statusLabel(item.status);
             status.classList.add(item.status || '');
-            row.children[3].textContent = state.kind === 'audio' ? formatDuration(item.duration_seconds) : formatBytes(item.file_size_bytes);
+            row.children[6].textContent = item.group_name || '-';
+            row.querySelector('.copy-name-btn').dataset.copyName = item.name || '';
             body.appendChild(row);
         });
         root.appendChild(table);
@@ -514,7 +970,11 @@
     }
 
     function apiBaseUrl() {
-        return (window.API_BASE_URL || window.CONFIG?.API_BASE_URL || '/api/v1').replace(/\/$/, '');
+        const configured = (window.API_BASE_URL || window.CONFIG?.API_BASE_URL || '/api/v1').replace(/\/$/, '');
+        if (window.location?.port === '5001' && /^https?:\/\/(localhost|127\.0\.0\.1):5001\/api\/v1$/.test(configured)) {
+            return '/api/v1';
+        }
+        return configured;
     }
 
     async function readJson(response) {

@@ -45,8 +45,9 @@ def _float_env(name, default):
         return float(default)
 
 
-_DEV_FALLBACK_USER_CACHE_TTL = max(0.0, _float_env("DEV_FALLBACK_USER_CACHE_TTL", 300))
-_DEV_FALLBACK_USER_CACHE = {"expires_at": 0.0, "user": None}
+_DEV_FALLBACK_USER_CACHE_TTL = max(0.0, _float_env("DEV_FALLBACK_USER_CACHE_TTL", 1800))
+_DEV_FALLBACK_USER_STALE_TTL = max(0.0, _float_env("DEV_FALLBACK_USER_STALE_TTL", 86400))
+_DEV_FALLBACK_USER_CACHE = {"expires_at": 0.0, "stale_expires_at": 0.0, "user": None}
 _DEV_FALLBACK_USER_CACHE_LOCK = RLock()
 
 
@@ -105,26 +106,73 @@ def auth_version_for_user(user):
     return int(user.auth_version or 1)
 
 
+def _run_user_lookup_with_retry(lookup_fn):
+    from services.runtime_guard import is_retryable_db_error, release_db_session_quietly
+
+    for attempt in range(2):
+        try:
+            return lookup_fn()
+        except Exception as exc:
+            if attempt or not is_retryable_db_error(exc):
+                raise
+            logger.warning("auth user lookup connection invalidated; retrying once error=%s", type(exc).__name__)
+            release_db_session_quietly()
+    return None
+
+
 def _get_light_user_by_id(user_id):
-    return _light_user_query().filter(User.id == user_id).first()
+    return _run_user_lookup_with_retry(
+        lambda: _light_user_query().filter(User.id == user_id).first()
+    )
 
 
 def _cache_dev_fallback_user(user):
     fallback_user = DevFallbackUser(user)
-    if _DEV_FALLBACK_USER_CACHE_TTL > 0:
+    if _DEV_FALLBACK_USER_CACHE_TTL > 0 and not current_app.config.get("TESTING"):
+        now = time.time()
         with _DEV_FALLBACK_USER_CACHE_LOCK:
             _DEV_FALLBACK_USER_CACHE["user"] = fallback_user
-            _DEV_FALLBACK_USER_CACHE["expires_at"] = time.time() + _DEV_FALLBACK_USER_CACHE_TTL
+            _DEV_FALLBACK_USER_CACHE["expires_at"] = now + _DEV_FALLBACK_USER_CACHE_TTL
+            _DEV_FALLBACK_USER_CACHE["stale_expires_at"] = now + max(
+                _DEV_FALLBACK_USER_CACHE_TTL,
+                _DEV_FALLBACK_USER_STALE_TTL,
+            )
     return fallback_user
 
 
-def _get_cached_dev_fallback_user():
-    if _DEV_FALLBACK_USER_CACHE_TTL <= 0:
+def _get_cached_dev_fallback_user(*, allow_stale=False):
+    if _DEV_FALLBACK_USER_CACHE_TTL <= 0 or current_app.config.get("TESTING"):
         return None
+    now = time.time()
     with _DEV_FALLBACK_USER_CACHE_LOCK:
         cached = _DEV_FALLBACK_USER_CACHE.get("user")
-        if cached and _DEV_FALLBACK_USER_CACHE.get("expires_at", 0.0) > time.time():
+        if not cached:
+            return None
+        if _DEV_FALLBACK_USER_CACHE.get("expires_at", 0.0) > now:
             return cached
+        if allow_stale and _DEV_FALLBACK_USER_CACHE.get("stale_expires_at", 0.0) > now:
+            return cached
+    return None
+
+
+def warm_local_bypass_user_cache():
+    """Populate the loopback dev admin cache without throwing on startup DB blips."""
+    if not current_app.config.get('LOCAL_AUTH_BYPASS', False):
+        return None
+    if str(current_app.config.get('AUTH_MODE') or '').lower() != 'local':
+        return None
+    try:
+        with _DEV_FALLBACK_USER_CACHE_LOCK:
+            cached_user = _get_cached_dev_fallback_user()
+            if cached_user:
+                return cached_user
+            admin_user = _run_user_lookup_with_retry(
+                lambda: _light_user_query().filter_by(is_admin=True, is_active=True).order_by(User.id.asc()).first()
+            )
+            if admin_user:
+                return _cache_dev_fallback_user(admin_user)
+    except Exception as exc:
+        logger.warning('local_auth_bypass_warmup_failed error=%s', type(exc).__name__)
     return None
 
 
@@ -152,7 +200,18 @@ def _get_local_bypass_user():
         if cached_user:
             return cached_user
 
-        admin_user = _light_user_query().filter_by(is_admin=True, is_active=True).order_by(User.id.asc()).first()
+        try:
+            admin_user = _run_user_lookup_with_retry(
+                lambda: _light_user_query().filter_by(is_admin=True, is_active=True).order_by(User.id.asc()).first()
+            )
+        except Exception as exc:
+            stale_user = _get_cached_dev_fallback_user(allow_stale=True)
+            if stale_user is not None:
+                logger.warning('local_auth_bypass_using_stale_cache error=%s', type(exc).__name__)
+                _DEV_FALLBACK_USER_CACHE["expires_at"] = time.time() + 30.0
+                return stale_user
+            raise
+
         if not admin_user:
             logger.error('local_auth_bypass_unavailable reason=no_active_admin')
             return None

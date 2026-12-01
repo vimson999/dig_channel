@@ -1,8 +1,9 @@
 // 环境配置文件
+const DEV_API_HOST = window.location.hostname === '127.0.0.1' ? '127.0.0.1' : 'localhost';
 const ENV_CONFIG = {
-    // 开发环境配置
+    // 开发环境配置：同源挂载在 5001 时直接走相对路径，避免 127.0.0.1 与 localhost 间触发 CORS 预检
     development: {
-        API_BASE_URL: 'http://localhost:5001/api/v1'
+        API_BASE_URL: window.location.port === '5001' ? '/api/v1' : `http://${DEV_API_HOST}:5001/api/v1`
     },
     
     // 生产环境配置  

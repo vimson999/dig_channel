@@ -261,3 +261,80 @@ class CandidateDecision(db.Model):
     evidence_run_id = db.Column(db.String(36), db.ForeignKey('bc_analysis_runs.id', ondelete='RESTRICT'), nullable=False)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class MarketplaceBatch(db.Model):
+    """Audit record for each imported marketplace selection JSON snapshot."""
+    __tablename__ = 'bc_marketplace_batches'
+    __table_args__ = (
+        db.Index('ix_bc_marketplace_batches_received', 'received_at', 'id'),
+    )
+    id = db.Column(db.String(36), primary_key=True, default=new_id)
+    source = db.Column(db.String(128), nullable=False, default='store.weixin.qq.com')
+    schema_version = db.Column(db.String(64), nullable=False)
+    filename = db.Column(db.String(255))
+    payload_hash = db.Column(db.String(64), nullable=False)
+    actor_user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='RESTRICT'))
+    exported_at = db.Column(db.DateTime)
+    received_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    total_items = db.Column(db.Integer, nullable=False, default=0)
+    created_items = db.Column(db.Integer, nullable=False, default=0)
+    updated_items = db.Column(db.Integer, nullable=False, default=0)
+    skipped_items = db.Column(db.Integer, nullable=False, default=0)
+    stats = db.Column(db.JSON, nullable=False, default=dict)
+
+
+class MarketplaceItem(db.Model):
+    """Curated & auto-tagged WeChat Store selection-square book pool for filtering and picking."""
+    __tablename__ = 'bc_marketplace_items'
+    __table_args__ = (
+        db.UniqueConstraint('platform', 'spu_id', name='uq_bc_marketplace_platform_spu'),
+        db.CheckConstraint("selection_status IN ('inbox','candidate','testing','excluded')", name='ck_bc_marketplace_selection_status'),
+        db.CheckConstraint("tag_source IN ('auto_rules','ai','manual')", name='ck_bc_marketplace_tag_source'),
+        db.Index('ix_bc_marketplace_track_comm', 'primary_track', 'commission_rate_pct', 'monthly_sales'),
+        db.Index('ix_bc_marketplace_filter_flags', 'is_non_book', 'is_k12_edu', 'has_quality_warning', 'selection_status'),
+        db.Index('ix_bc_marketplace_comm_yuan', 'commission_yuan', 'commission_rate_pct'),
+    )
+    id = db.Column(db.String(36), primary_key=True, default=new_id)
+    platform = db.Column(db.String(32), nullable=False, default='wechat_store')
+    spu_id = db.Column(db.String(64), nullable=False)
+    last_batch_id = db.Column(db.String(36), db.ForeignKey('bc_marketplace_batches.id', ondelete='SET NULL'))
+    title = db.Column(db.String(500), nullable=False)
+    short_name = db.Column(db.String(255))
+    head_image = db.Column(db.Text)
+    spu_link = db.Column(db.Text)
+    shop_name = db.Column(db.String(255))
+    shop_app_id = db.Column(db.String(128))
+    price_yuan = db.Column(db.Float)
+    selling_price_yuan = db.Column(db.Float)
+    commission_rate_pct = db.Column(db.Float)
+    commission_yuan = db.Column(db.Float)
+    boost_commission_rate_pct = db.Column(db.Float, nullable=False, default=0.0)
+    boost_commission_yuan = db.Column(db.Float, nullable=False, default=0.0)
+    monthly_sales = db.Column(db.BigInteger)
+    cumulative_sales = db.Column(db.BigInteger)
+    total_stock = db.Column(db.BigInteger)
+    shop_score = db.Column(db.Float)
+    shop_score_level = db.Column(db.Integer)
+    shop_score_level_text = db.Column(db.String(16))
+    good_evaluation_rate_pct = db.Column(db.Float)
+    number_of_promoters = db.Column(db.BigInteger)
+    return_rate_raw = db.Column(db.Integer)
+    has_quality_warning = db.Column(db.Boolean, nullable=False, default=False)
+    quality_warning_tips = db.Column(db.JSON, nullable=False, default=list)
+    guarantees = db.Column(db.JSON, nullable=False, default=list)
+    performance_labels = db.Column(db.JSON, nullable=False, default=list)
+    endorsement_labels = db.Column(db.JSON, nullable=False, default=list)
+    source_category_ids = db.Column(db.JSON, nullable=False, default=list)
+    primary_track = db.Column(db.String(64), nullable=False, default='综合读物')
+    track_tags = db.Column(db.JSON, nullable=False, default=list)
+    tag_source = db.Column(db.String(32), nullable=False, default='auto_rules')
+    is_k12_edu = db.Column(db.Boolean, nullable=False, default=False)
+    is_non_book = db.Column(db.Boolean, nullable=False, default=False)
+    selection_status = db.Column(db.String(24), nullable=False, default='inbox')
+    note = db.Column(db.Text)
+    raw_snapshot = db.Column(db.JSON)
+    first_captured_at = db.Column(db.DateTime)
+    last_captured_at = db.Column(db.DateTime)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)

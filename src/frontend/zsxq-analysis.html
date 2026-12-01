@@ -4,9 +4,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>知识星球清单分析 - Shioa</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" media="print" onload="this.media='all'">
+    <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css"></noscript>
     <link rel="stylesheet" href="css/zsxq-lab.css?v=20260902-shared-utility">
-    <link rel="stylesheet" href="css/zsxq-analysis.css?v=20260902-structured-history">
+    <link rel="stylesheet" href="css/zsxq-analysis.css?v=20261127-fast-filter-2">
 </head>
 <body class="zsxq-analysis-page">
     <main class="analysis-page">
@@ -31,6 +32,10 @@
             <button type="button" data-analysis-kind="audio" aria-selected="false">
                 <i class="fa-solid fa-headphones" aria-hidden="true"></i>
                 <span><strong>音频资料</strong><small>热度 · 时长 · 处理优先级</small></span>
+            </button>
+            <button type="button" data-analysis-kind="audio-pdf" aria-selected="false">
+                <i class="fa-solid fa-fire" aria-hidden="true"></i>
+                <span><strong>音频PDF热度</strong><small>调研纪要 · 热度 · 排序筛选</small></span>
             </button>
         </nav>
 
@@ -82,14 +87,84 @@
                 </section>
             </div>
 
-            <div class="analysis-lower-grid">
+            <div class="analysis-lower-grid analysis-lower-grid--stacked">
+                <section class="analysis-panel items-panel" aria-labelledby="top-item-title">
+                    <div class="panel-title-row items-panel-head">
+                        <div>
+                            <span class="eyebrow">完整清单 · 可排序筛选</span>
+                            <h4 id="top-item-title">热度明细列表</h4>
+                        </div>
+                        <div class="items-panel-meta">
+                            <span id="items-total-count" class="panel-note">0 条</span>
+                            <button id="load-items-button" class="table-action-button" type="button">刷新明细</button>
+                        </div>
+                    </div>
+                    <div class="items-toolbar">
+                        <label class="toolbar-field toolbar-field--search">
+                            <span>搜索标题</span>
+                            <input id="items-search-input" type="search" placeholder="输入文件名、机构或关键词…">
+                        </label>
+                        <label class="toolbar-field">
+                            <span>状态</span>
+                            <select id="items-status-filter">
+                                <option value="">全部状态</option>
+                                <option value="done">已下载</option>
+                                <option value="pending">待下载</option>
+                                <option value="failed">失败</option>
+                                <option value="processing">处理中</option>
+                            </select>
+                        </label>
+                        <label class="toolbar-field toolbar-field--narrow">
+                            <span>最低热度</span>
+                            <input id="items-min-downloads" type="number" min="0" placeholder="≥ 0">
+                        </label>
+                        <label class="toolbar-field">
+                            <span>排序</span>
+                            <select id="items-sort-select">
+                                <option value="downloads" selected>下载量 ↓（从高到低）</option>
+                                <option value="downloads_asc">下载量 ↑（从低到高）</option>
+                                <option value="latest">上传时间 ↓（最新在前）</option>
+                                <option value="oldest">上传时间 ↑（最早在前）</option>
+                                <option value="size_desc">文件大小 ↓</option>
+                                <option value="duration_desc">时长 ↓（音频）</option>
+                                <option value="duration_asc">时长 ↑（音频）</option>
+                                <option value="index">原始导出顺序</option>
+                            </select>
+                        </label>
+                        <label class="toolbar-field toolbar-field--narrow">
+                            <span>每页</span>
+                            <select id="items-per-page-select">
+                                <option value="20">20 条</option>
+                                <option value="50" selected>50 条</option>
+                                <option value="100">100 条</option>
+                            </select>
+                        </label>
+                        <div class="toolbar-date-row">
+                            <div class="toolbar-date-inputs">
+                                <span class="toolbar-date-label">上传日期</span>
+                                <input id="items-date-from" type="date" aria-label="上传开始日期">
+                                <span class="toolbar-date-sep">至</span>
+                                <input id="items-date-to" type="date" aria-label="上传结束日期">
+                            </div>
+                            <div class="date-presets" role="group" aria-label="快捷日期范围">
+                                <button type="button" class="date-preset-btn is-active" data-date-preset="2d">近2天</button>
+                                <button type="button" class="date-preset-btn" data-date-preset="1d">今天</button>
+                                <button type="button" class="date-preset-btn" data-date-preset="3d">近3天</button>
+                                <button type="button" class="date-preset-btn" data-date-preset="7d">近7天</button>
+                                <button type="button" class="date-preset-btn" data-date-preset="all">全部</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="analysis-top-item-table" class="table-wrap"></div>
+                    <div class="items-pagination">
+                        <button id="items-prev-button" class="pagination-button" type="button" disabled><i class="fa-solid fa-chevron-left" aria-hidden="true"></i>上一页</button>
+                        <span id="items-pagination-label">第 1 页</span>
+                        <button id="items-next-button" class="pagination-button" type="button" disabled>下一页<i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+                    </div>
+                </section>
                 <section class="analysis-panel" aria-labelledby="topic-title">
                     <div class="panel-title-row"><div><span class="eyebrow">聚合视角</span><h4 id="topic-title">主题排行</h4></div><span class="panel-note">topicId</span></div>
                     <div id="analysis-topic-table" class="table-wrap"></div>
-                </section>
-                <section class="analysis-panel" aria-labelledby="top-item-title">
-                    <div class="panel-title-row"><div><span class="eyebrow">代表样本</span><h4 id="top-item-title">热度排行</h4></div><button id="load-items-button" class="table-action-button" type="button">查看前 50 条文件</button></div>
-                    <div id="analysis-top-item-table" class="table-wrap"></div>
                 </section>
             </div>
 
@@ -118,10 +193,10 @@
         </section>
     </main>
 
-    <script src="js/env.js"></script>
+    <script src="js/env.js?v=20261127-fast-filter-2"></script>
     <script src="js/config.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+    <script src="js/vendor/chart.umd.min.js?v=4.4.7"></script>
     <script src="js/shared-navigation.js?v=20261004-navigation-2"></script>
-    <script src="js/zsxq-analysis.js?v=20260902-structured-history"></script>
+    <script src="js/zsxq-analysis.js?v=20261127-fast-filter-2"></script>
 </body>
 </html>
