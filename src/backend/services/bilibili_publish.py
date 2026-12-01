@@ -263,6 +263,20 @@ def charging_pay_from_payload(data):
     )
     if member_first_exp:
         payload["member_first"] = {"enabled": 1, "exp_time": member_first_exp}
+    limited_free = source.get("limited_free")
+    if isinstance(limited_free, dict) and truthy(limited_free.get("enabled"), default=False):
+        try:
+            start_time = int(limited_free.get("start_time"))
+            end_time = int(limited_free.get("end_time"))
+        except (TypeError, ValueError):
+            raise ValueError("限时免费需要有效的开始和结束时间") from None
+        if start_time <= 0 or end_time <= start_time:
+            raise ValueError("限时免费结束时间必须晚于开始时间")
+        payload["limited_free"] = {
+            "enabled": True,
+            "start_time": start_time,
+            "end_time": end_time,
+        }
     return payload
 
 
@@ -507,6 +521,9 @@ def bilibili_upload_execution_context(task_id):
                 PublicationTaskBilibiliUpload.upower_unit_price,
                 PublicationTaskBilibiliUpload.upower_mode,
                 PublicationTaskBilibiliUpload.member_first_exp_time,
+                PublicationTaskBilibiliUpload.limited_free_enabled,
+                PublicationTaskBilibiliUpload.limited_free_start_time,
+                PublicationTaskBilibiliUpload.limited_free_end_time,
                 PublicationTaskBilibiliUpload.delay_time,
                 PublicationTaskBilibiliUpload.season_id,
             ),
@@ -648,6 +665,9 @@ def bilibili_upload_action_row(
         PublicationTaskBilibiliUpload.upower_unit_price,
         PublicationTaskBilibiliUpload.upower_mode,
         PublicationTaskBilibiliUpload.member_first_exp_time,
+        PublicationTaskBilibiliUpload.limited_free_enabled,
+        PublicationTaskBilibiliUpload.limited_free_start_time,
+        PublicationTaskBilibiliUpload.limited_free_end_time,
         PublicationTaskBilibiliUpload.delay_time,
         PublicationTaskBilibiliUpload.season_id,
         PublicationTaskBilibiliUpload.aid,
@@ -846,6 +866,9 @@ def bilibili_upload_children(parent_id, *, parent_feature=None, source_label=Non
                 PublicationTaskBilibiliUpload.upower_unit_price,
                 PublicationTaskBilibiliUpload.upower_mode,
                 PublicationTaskBilibiliUpload.member_first_exp_time,
+                PublicationTaskBilibiliUpload.limited_free_enabled,
+                PublicationTaskBilibiliUpload.limited_free_start_time,
+                PublicationTaskBilibiliUpload.limited_free_end_time,
                 PublicationTaskBilibiliUpload.delay_time,
                 PublicationTaskBilibiliUpload.season_id,
                 PublicationTaskBilibiliUpload.aid,
@@ -942,6 +965,8 @@ def _charging_projection_values(charging_pay):
     source = charging_pay if isinstance(charging_pay, dict) else {}
     preview = source.get("preview") if isinstance(source.get("preview"), dict) else {}
     member_first = source.get("member_first") if isinstance(source.get("member_first"), dict) else {}
+    limited_free = source.get("limited_free") if isinstance(source.get("limited_free"), dict) else {}
+    limited_free_enabled = bool(source.get("enabled") and limited_free.get("enabled"))
     return {
         "charging_enabled": bool(source.get("enabled")),
         "preview_start_time": _optional_int(
@@ -954,6 +979,9 @@ def _charging_projection_values(charging_pay):
         "upower_unit_price": _optional_int(source.get("upower_unit_price")),
         "upower_mode": _optional_int(source.get("upower_mode")),
         "member_first_exp_time": _optional_int(member_first.get("exp_time")),
+        "limited_free_enabled": limited_free_enabled,
+        "limited_free_start_time": _optional_int(limited_free.get("start_time")) if limited_free_enabled else None,
+        "limited_free_end_time": _optional_int(limited_free.get("end_time")) if limited_free_enabled else None,
     }
 
 
@@ -979,6 +1007,12 @@ def _charging_pay_from_projection(upload):
         payload["member_first"] = {
             "enabled": 1,
             "exp_time": upload.member_first_exp_time,
+        }
+    if upload.limited_free_enabled:
+        payload["limited_free"] = {
+            "enabled": True,
+            "start_time": upload.limited_free_start_time,
+            "end_time": upload.limited_free_end_time,
         }
     return payload
 

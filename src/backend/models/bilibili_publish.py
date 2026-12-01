@@ -51,6 +51,9 @@ class PublicationTaskBilibiliUpload(db.Model):
     upower_unit_price = db.Column(db.Integer, nullable=True)
     upower_mode = db.Column(db.Integer, nullable=True)
     member_first_exp_time = db.Column(db.Integer, nullable=True)
+    limited_free_enabled = db.Column(db.Boolean, nullable=False, default=False)
+    limited_free_start_time = db.Column(db.BigInteger, nullable=True)
+    limited_free_end_time = db.Column(db.BigInteger, nullable=True)
     delay_time = db.Column(db.BigInteger, nullable=True)
     season_id = db.Column(db.BigInteger, nullable=True)
 

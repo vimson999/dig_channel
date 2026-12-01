@@ -42,11 +42,26 @@ class BilibiliPublishPanel {
                 return;
             }
             if (event.target?.dataset?.biliField === 'charging-enabled') {
+                const limitedFree = this.field('limited-free-enabled');
+                if (event.target.checked) {
+                    if (limitedFree) limitedFree.checked = true;
+                    this.setLimitedFreeDefaultWindow();
+                } else if (limitedFree) {
+                    limitedFree.checked = false;
+                }
                 this.toggleChargingFields(event.target.checked);
+                return;
+            }
+            if (event.target?.dataset?.biliField === 'limited-free-enabled') {
+                if (event.target.checked) this.setLimitedFreeDefaultWindow();
+                this.toggleLimitedFreeFields();
                 return;
             }
             if (event.target?.dataset?.biliField === 'schedule-enabled' || event.target?.dataset?.biliField === 'schedule-time') {
                 this.refreshScheduleInput();
+                if (this.field('charging-enabled')?.checked && this.field('limited-free-enabled')?.checked) {
+                    this.setLimitedFreeDefaultWindow();
+                }
             }
         });
         this.container.addEventListener('click', (event) => {
@@ -439,11 +454,20 @@ class BilibiliPublishPanel {
                             </div>
                             <div class="grid grid-cols-[86px_1fr] items-center gap-3">
                                 <div class="text-xs text-slate-600">观看模式：</div>
-                                <div class="flex flex-wrap items-center gap-5 text-slate-400">
+                                <div class="flex flex-wrap items-center gap-5">
                                     <label class="inline-flex items-center gap-2"><input type="checkbox" disabled> 抢先看</label>
-                                    <label class="inline-flex items-center gap-2"><input type="checkbox" disabled> 限时免费</label>
+                                    <label class="inline-flex items-center gap-2 font-bold text-slate-700"><input data-bili-field="limited-free-enabled" name="limited_free_enabled" data-bili-charging-field type="checkbox" value="1" class="rounded border-slate-300" ${this.formDraft?.limited_free_enabled === '1' ? 'checked' : ''} disabled> 限时免费</label>
                                 </div>
                             </div>
+                            <div class="grid grid-cols-[86px_1fr] items-start gap-3">
+                                <div class="text-xs text-slate-600">免费时段：</div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <input data-bili-field="limited-free-start" data-bili-limited-free-field name="limited_free_start_time" type="datetime-local" value="${this.escapeAttr(this.formDraft?.limited_free_start_time || '')}" aria-label="限时免费开始时间" class="rounded-md border border-slate-300 px-3 py-2 text-sm font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400" disabled>
+                                    <span class="text-slate-500">至</span>
+                                    <input data-bili-field="limited-free-end" data-bili-limited-free-field name="limited_free_end_time" type="datetime-local" value="${this.escapeAttr(this.formDraft?.limited_free_end_time || '')}" aria-label="限时免费结束时间" class="rounded-md border border-slate-300 px-3 py-2 text-sm font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400" disabled>
+                                </div>
+                            </div>
+                            <div class="ml-[98px] text-xs text-slate-400">开启充电后自动启用限时免费。默认开始为发布时间后 2 天，截止为发布时间后 1 年；可手动修改。</div>
                             <div data-bili-note="charging" class="ml-[98px] text-xs text-slate-400">${this.escape(this.chargingNote(selectedCredentialId))}</div>
                         </div>
                     </div>
@@ -488,6 +512,9 @@ class BilibiliPublishPanel {
             season_id: formHasSeasonChoices || data.get('season_id') ? (data.get('season_id') || '') : (previous.season_id || ''),
             is_only_self: data.get('is_only_self') ? '1' : '0',
             charging_enabled: data.get('charging_enabled') ? '1' : '0',
+            limited_free_enabled: form.elements.limited_free_enabled?.checked ? '1' : '0',
+            limited_free_start_time: form.elements.limited_free_start_time?.value || '',
+            limited_free_end_time: form.elements.limited_free_end_time?.value || '',
             charging_preview_end_time: data.get('charging_preview_end_time') || '00:03:00',
             upower_level_id: formHasChargingChoices || data.get('upower_level_id') ? (data.get('upower_level_id') || '') : (previous.upower_level_id || ''),
             schedule_enabled: data.get('schedule_enabled') ? '1' : '0',
@@ -645,10 +672,39 @@ class BilibiliPublishPanel {
         form.querySelectorAll('[data-bili-charging-field]').forEach((field) => {
             field.disabled = !enabled;
         });
+        this.toggleLimitedFreeFields();
         if (enabled) {
             const credentialId = this.field('credential')?.value || '';
             this.loadChargingOptions(credentialId);
         }
+    }
+
+    toggleLimitedFreeFields() {
+        const form = this.container?.querySelector('[data-bili-shared-form]');
+        if (!form) return;
+        const enabled = Boolean(this.field('charging-enabled')?.checked && this.field('limited-free-enabled')?.checked);
+        const start = this.field('limited-free-start');
+        const end = this.field('limited-free-end');
+        if (enabled && start && end && (!start.value || !end.value)) this.setLimitedFreeDefaultWindow();
+        form.querySelectorAll('[data-bili-limited-free-field]').forEach((field) => {
+            field.disabled = !enabled;
+        });
+    }
+
+    setLimitedFreeDefaultWindow() {
+        const start = this.field('limited-free-start');
+        const end = this.field('limited-free-end');
+        if (!start || !end) return;
+        const scheduled = this.field('schedule-enabled')?.checked ? this.field('schedule-time')?.value : '';
+        const publishDate = scheduled ? new Date(scheduled) : new Date();
+        if (!Number.isFinite(publishDate.getTime())) return;
+        publishDate.setSeconds(0, 0);
+        const startDate = new Date(publishDate);
+        startDate.setDate(startDate.getDate() + 2);
+        const endDate = new Date(publishDate);
+        endDate.setFullYear(endDate.getFullYear() + 1);
+        start.value = this.formatDateTimeLocal(startDate);
+        end.value = this.formatDateTimeLocal(endDate);
     }
 
     renderChargingLevelOptions(credentialId) {
@@ -770,6 +826,21 @@ class BilibiliPublishPanel {
                 upower_unit_price: selectedLevel?.dataset?.price || 0,
                 upower_mode: 0,
             };
+            if (this.field('limited-free-enabled')?.checked) {
+                const startValue = this.field('limited-free-start')?.value;
+                const endValue = this.field('limited-free-end')?.value;
+                const startTime = startValue ? Math.floor(new Date(startValue).getTime() / 1000) : NaN;
+                const endTime = endValue ? Math.floor(new Date(endValue).getTime() / 1000) : NaN;
+                if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || startTime <= 0 || endTime <= startTime) {
+                    this.notify('限时免费结束时间必须晚于开始时间。', 'warning');
+                    return;
+                }
+                payload.charging_pay.limited_free = {
+                    enabled: true,
+                    start_time: startTime,
+                    end_time: endTime,
+                };
+            }
         }
         const uploadIdsBeforeSubmit = new Set(
             this.uploads().map((item) => String(item?.task_id || '')).filter(Boolean),
@@ -922,6 +993,7 @@ class BilibiliPublishPanel {
                                     ${item.delay_time ? `<span>定时 ${this.escape(this.formatDelayTime(item.delay_time))}</span>` : ''}
                                     ${item.season_id ? `<span>合集 ${this.escape(item.season_id)}</span>` : ''}
                                     ${item.charging_pay?.enabled ? `<span>充电 ${this.escape(item.charging_pay.upower_level_id || '默认档')}</span>` : ''}
+                                    ${item.charging_pay?.limited_free?.enabled ? `<span>限时免费 ${this.escape(this.formatDelayTime(item.charging_pay.limited_free.start_time))} 至 ${this.escape(this.formatDelayTime(item.charging_pay.limited_free.end_time))}</span>` : ''}
                                     <a href="${this.absoluteUrl(`/api/v1/publisher/task/${encodeURIComponent(item.task_id)}`)}" target="_blank" rel="noopener noreferrer" class="font-bold text-indigo-700 hover:text-indigo-900">任务 JSON</a>
                                 </div>
                                 ${item.error ? `<div class="mt-1 text-rose-600">${this.escape(this.friendlyUploadError(item))}</div>` : ''}
