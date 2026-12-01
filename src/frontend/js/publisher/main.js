@@ -173,6 +173,52 @@ function refreshBiliScheduleInput() {
     if (checkbox.checked && !input.value) {
         input.value = input.min;
     }
+    if (document.getElementById('bili_charging_pay')?.checked && document.getElementById('bili_limited_free_enabled')?.checked) {
+        setBiliLimitedFreeDefaultWindow();
+    }
+}
+
+function setBiliLimitedFreeDefaultWindow() {
+    const start = document.getElementById('bili_limited_free_start');
+    const end = document.getElementById('bili_limited_free_end');
+    if (!start || !end) return;
+    const scheduled = document.getElementById('bili_schedule_enabled')?.checked
+        ? document.getElementById('bili_schedule_time')?.value : '';
+    const publishDate = scheduled ? new Date(scheduled) : new Date();
+    if (!Number.isFinite(publishDate.getTime())) return;
+    publishDate.setSeconds(0, 0);
+    const startDate = new Date(publishDate);
+    startDate.setDate(startDate.getDate() + 2);
+    const endDate = new Date(publishDate);
+    endDate.setFullYear(endDate.getFullYear() + 1);
+    start.value = formatDateTimeLocal(startDate);
+    end.value = formatDateTimeLocal(endDate);
+}
+
+function refreshBiliLimitedFreeInputs() {
+    const charging = document.getElementById('bili_charging_pay')?.checked ?? false;
+    const checkbox = document.getElementById('bili_limited_free_enabled');
+    if (checkbox) checkbox.disabled = !charging;
+    const enabled = charging && Boolean(checkbox?.checked);
+    for (const id of ['bili_limited_free_start', 'bili_limited_free_end']) {
+        const input = document.getElementById(id);
+        if (input) input.disabled = !enabled;
+    }
+    if (enabled && (!document.getElementById('bili_limited_free_start')?.value || !document.getElementById('bili_limited_free_end')?.value)) {
+        setBiliLimitedFreeDefaultWindow();
+    }
+}
+
+function getBiliLimitedFreeWindow() {
+    if (!document.getElementById('bili_charging_pay')?.checked || !document.getElementById('bili_limited_free_enabled')?.checked) return null;
+    const startValue = document.getElementById('bili_limited_free_start')?.value;
+    const endValue = document.getElementById('bili_limited_free_end')?.value;
+    const startTime = startValue ? Math.floor(new Date(startValue).getTime() / 1000) : NaN;
+    const endTime = endValue ? Math.floor(new Date(endValue).getTime() / 1000) : NaN;
+    if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || startTime <= 0 || endTime <= startTime) {
+        throw new Error('限时免费结束时间必须晚于开始时间');
+    }
+    return { enabled: true, start_time: startTime, end_time: endTime };
 }
 
 function getBiliScheduleTimestamp(fd) {
@@ -315,6 +361,17 @@ function bindEvents() {
     });
 
     document.getElementById('bili_schedule_enabled')?.addEventListener('change', refreshBiliScheduleInput);
+    document.getElementById('bili_schedule_time')?.addEventListener('change', refreshBiliScheduleInput);
+    document.getElementById('bili_charging_pay')?.addEventListener('change', (event) => {
+        const limitedFree = document.getElementById('bili_limited_free_enabled');
+        if (limitedFree) limitedFree.checked = event.target.checked;
+        if (event.target.checked) setBiliLimitedFreeDefaultWindow();
+        refreshBiliLimitedFreeInputs();
+    });
+    document.getElementById('bili_limited_free_enabled')?.addEventListener('change', (event) => {
+        if (event.target.checked) setBiliLimitedFreeDefaultWindow();
+        refreshBiliLimitedFreeInputs();
+    });
 
     document.getElementById('select-bg')?.addEventListener('change', (e) => {
         const i = e.target.value;
@@ -493,8 +550,10 @@ async function handleTaskSubmit() {
     if (!fd.get('audio_path')) { alert('请上传音频素材'); return; }
 
     let biliDelayTime = null;
+    let biliLimitedFree = null;
     try {
         biliDelayTime = getBiliScheduleTimestamp(fd);
+        biliLimitedFree = getBiliLimitedFreeWindow();
     } catch (e) {
         alert(e.message || 'B站定时发布时间无效');
         return;
@@ -548,7 +607,8 @@ async function handleTaskSubmit() {
                     end_time: parseInt(fd.get('bili_charging_preview_end') || 5)
                 },
                 qa: { qa_enabled: 0, qa_id: null },
-                member_first: { enabled: 0, exp_time: 0 }
+                member_first: { enabled: 0, exp_time: 0 },
+                limited_free: biliLimitedFree
             }
         }
     };

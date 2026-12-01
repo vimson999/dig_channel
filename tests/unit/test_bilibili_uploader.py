@@ -387,6 +387,7 @@ class BiliUploaderTest(unittest.IsolatedAsyncioTestCase):
                                 "preview": {"need_preview": 1, "start_time": 0, "end_time": 5},
                                 "qa": {"qa_enabled": 0, "qa_id": None},
                                 "member_first": {"enabled": 0, "exp_time": 0},
+                                "limited_free": {"enabled": True, "start_time": 1_796_262_720, "end_time": 1_796_694_761},
                             },
                         )
 
@@ -400,6 +401,7 @@ class BiliUploaderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta["preview"], {"need_preview": 1, "start_time": 0, "end_time": 5})
         self.assertEqual(meta["qa"], {"qa_enabled": 0, "qa_id": None})
         self.assertEqual(meta["member_first"], {"enabled": 0, "exp_time": 0})
+        self.assertEqual(meta["limited_free"], {"enabled": True, "start_time": 1_796_262_720, "end_time": 1_796_694_761})
         self.assertEqual(meta["creation_statement"], {"id": 4})
         self.assertNotIn("neutral_mark", meta)
         self.assertEqual(meta["tid"], 36)

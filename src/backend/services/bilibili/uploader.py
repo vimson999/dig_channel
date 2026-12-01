@@ -560,6 +560,7 @@ class BiliUploader:
         preview = charging_pay.get("preview") or {}
         qa = charging_pay.get("qa") or {}
         member_first = charging_pay.get("member_first") or {}
+        limited_free = charging_pay.get("limited_free") or {}
         upower_mode = int(charging_pay.get("upower_mode") or 0)
         upower_level_id = charging_pay.get("upower_level_id") or self._fetch_default_upower_level_id()
 
@@ -585,7 +586,11 @@ class BiliUploader:
                 "enabled": 1 if self._truthy(member_first.get("enabled")) else 0,
                 "exp_time": int(member_first.get("exp_time") or 0),
             },
-            "limited_free": None,
+            "limited_free": {
+                "enabled": True,
+                "start_time": int(limited_free["start_time"]),
+                "end_time": int(limited_free["end_time"]),
+            } if self._truthy(limited_free.get("enabled")) else None,
         }
 
     @staticmethod

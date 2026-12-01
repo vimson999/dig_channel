@@ -5,6 +5,7 @@
     const state = {
         bank: (params.get('bank') || '').trim(),
         from: validDate('from'), to: validDate('to'),
+        query: (params.get('q') || '').trim(),
         kind: ['pdf', 'mp3'].includes(params.get('kind')) ? params.get('kind') : '',
         period: ['day', 'week', 'month', 'year'].includes(params.get('period')) ? params.get('period') : 'day',
         page: Math.max(1, Number.parseInt(params.get('page'), 10) || 1),
@@ -14,13 +15,14 @@
 
     document.addEventListener('DOMContentLoaded', () => {
         for (const id of ['detail-back', 'detail-title', 'detail-filter-form', 'detail-from', 'detail-to',
-            'detail-kind', 'detail-search', 'detail-pdf-total', 'detail-mp3-total', 'detail-total',
+            'detail-kind', 'detail-filename', 'detail-search', 'detail-pdf-total', 'detail-mp3-total', 'detail-total',
             'detail-status', 'detail-table-body', 'detail-page-info', 'detail-prev', 'detail-next']) {
             els[id] = document.getElementById(id);
         }
         els['detail-from'].value = state.from;
         els['detail-to'].value = state.to;
         els['detail-kind'].value = state.kind;
+        els['detail-filename'].value = state.query;
         els['detail-filter-form'].addEventListener('submit', (event) => {
             event.preventDefault();
             applyFilters();
@@ -35,6 +37,7 @@
         state.from = els['detail-from'].value;
         state.to = els['detail-to'].value;
         state.kind = els['detail-kind'].value;
+        state.query = els['detail-filename'].value.trim();
         state.page = 1;
         loadDetails();
     }
@@ -53,7 +56,7 @@
         }
         state.controller = new AbortController();
         const query = new URLSearchParams({
-            bank: state.bank, from: state.from, to: state.to, kind: state.kind,
+            bank: state.bank, from: state.from, to: state.to, kind: state.kind, q: state.query,
             page: String(state.page), page_size: String(state.pageSize),
         });
         try {
@@ -69,7 +72,7 @@
             state.page = state.data.page;
             const locationQuery = new URLSearchParams({
                 bank: state.bank, from: state.from, to: state.to, kind: state.kind,
-                period: state.period, page: String(state.page),
+                q: state.query, period: state.period, page: String(state.page),
             });
             window.history.replaceState(null, '', `${window.location.pathname}?${locationQuery}`);
         } catch (error) {
@@ -84,7 +87,7 @@
         els['detail-title'].textContent = title;
         document.title = `${title} - Shioa`;
         els['detail-back'].href = `content-pipeline-submit.html?${new URLSearchParams({
-            from: state.from, to: state.to, period: state.period,
+            from: state.from, to: state.to, period: state.period, q: state.query,
         })}`;
         const data = state.data;
         for (const [id, key] of [['detail-pdf-total', 'pdf'], ['detail-mp3-total', 'mp3'], ['detail-total', 'total']]) {
@@ -100,7 +103,7 @@
             : `已确认发布 ${data?.totals.total || 0} 个文件 · 最新发布在前`);
         if (state.error || state.loading || !data?.items.length) {
             const message = state.error || (state.loading ? '正在加载明细…' : '所选日期和类型下暂无确认发布的文件。');
-            els['detail-table-body'].innerHTML = `<tr><td colspan="5" class="empty-state">${escapeHtml(message)}</td></tr>`;
+            els['detail-table-body'].innerHTML = `<tr><td colspan="6" class="empty-state">${escapeHtml(message)}</td></tr>`;
             return;
         }
         els['detail-table-body'].innerHTML = renderFileRows(data.items);
@@ -109,6 +112,7 @@
     function renderFileRows(items) {
         return items.map((item) => {
             const url = safePublicationUrl(item.publish_url);
+            const downloadUrl = cleanDownloadUrl(item);
             const name = item.filename || `历史文件名未记录（${Number(item.count)} 个文件）`;
             return `<tr>
                 <td class="time-cell">${escapeHtml(shanghaiTime(item.published_at))}</td>
@@ -116,8 +120,17 @@
                 <td class="type-cell"><span class="type-badge">${item.kind === 'mp3' ? 'MP3' : 'PDF'}</span></td>
                 <td class="numeric">${Number(item.count || 0)}</td>
                 <td>${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">查看发布 ↗</a>` : '<span class="muted">未记录链接</span>'}</td>
+                <td class="download-cell">${downloadUrl ? `<a href="${escapeHtml(downloadUrl)}">下载清洗件 ↓</a>` : '<span class="muted">不可下载</span>'}</td>
             </tr>`;
         }).join('');
+    }
+
+    function cleanDownloadUrl(item) {
+        const taskId = String(item.publish_task_id || '').trim();
+        const match = String(item.download_ref || '').match(/^(\d+):(\d+):(\d+)$/);
+        if (!/^[a-z0-9-]{1,36}$/i.test(taskId) || !match) return '';
+        const apiBase = String(window.API_BASE_URL || '/api/v1').replace(/\/$/, '');
+        return `${apiBase}/content-pipeline/web-submissions/files/${encodeURIComponent(taskId)}/${match[1]}/${match[2]}/${match[3]}/download`;
     }
 
     function safePublicationUrl(value) {

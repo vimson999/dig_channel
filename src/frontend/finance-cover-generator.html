@@ -212,8 +212,10 @@
         }
 
         function drawGeneratedBackground(ctx) {
+            ctx.save();
+            ctx.scale(1, canvas.height / 720);
             const width = canvas.width;
-            const height = canvas.height;
+            const height = 720;
 
             // 基础深蓝渐变
             const bgGradient = ctx.createLinearGradient(0, 0, width, height);
@@ -278,18 +280,19 @@
             ctx.stroke();
 
             // 重置阴影，防止影响后续文字绘制
-            ctx.shadowBlur = 0; 
+            ctx.restore();
         }
 
         function drawTexts(ctx) {
             const fontBase = '"Noto Sans SC", "Microsoft YaHei", sans-serif';
             const startX = 80;
+            const yScale = canvas.height / 720;
 
             // 1. 主标题
             ctx.fillStyle = inputs.mainColor.value;
             ctx.font = `900 110px ${fontBase}`;
             ctx.textBaseline = 'top';
-            ctx.fillText(inputs.mainTitle.value, startX, 120);
+            ctx.fillText(inputs.mainTitle.value, startX, 120 * yScale);
 
             // 2. 副标题 (处理多行)
             ctx.fillStyle = inputs.subColor.value;
@@ -297,7 +300,7 @@
             const subLines = inputs.subTitle.value.split('\n');
             let subY = 280;
             subLines.forEach((line, index) => {
-                ctx.fillText(line, startX, subY + (index * 95)); // 95是行高
+                ctx.fillText(line, startX, (subY + (index * 95)) * yScale); // 95是行高
             });
 
             // 3. 日期
@@ -305,7 +308,7 @@
             const dateY = Math.max(550, subY + (subLines.length * 95) + 40);
             ctx.fillStyle = '#ffffff';
             ctx.font = `400 45px ${fontBase}`;
-            ctx.fillText(inputs.dateText.value, startX, dateY);
+            ctx.fillText(inputs.dateText.value, startX, dateY * yScale);
 
             // 4. 免责声明
             ctx.fillStyle = '#a0a5b5'; // 灰白色
@@ -313,7 +316,7 @@
             const disclaimerLines = inputs.disclaimer.value.split('\n');
             let discY = 660; // 底部固定位置附近
             disclaimerLines.forEach((line, index) => {
-                ctx.fillText(line, startX, discY + (index * 30));
+                ctx.fillText(line, startX, (discY + (index * 30)) * yScale);
             });
         }
 
@@ -339,6 +342,9 @@
         }
 
         window.renderWorkflowFinanceCover = async function(payload = {}) {
+            canvas.width = payload.width || 1280;
+            canvas.height = payload.height || 720;
+            canvas.parentElement.style.aspectRatio = `${canvas.width} / ${canvas.height}`;
             inputs.mainTitle.value = payload.mainTitle || '内资闭门会议';
             inputs.subTitle.value = payload.subTitle || '';
             inputs.dateText.value = payload.dateText || '';

@@ -13,6 +13,7 @@
         mode: 'folder',
         files: [],
         skipped: [],
+        searchQuery: '',
         submitting: false,
         history: {
             items: [],
@@ -27,6 +28,7 @@
             from: '',
             to: '',
             bank: '',
+            filenameQuery: '',
             filters: { banks: [] },
             totals: { pdf: 0, mp3: 0, total: 0 },
             rows: [],
@@ -37,6 +39,7 @@
     };
 
     const els = {};
+    let statsSearchTimer;
 
     document.addEventListener('DOMContentLoaded', () => {
         bindElements();
@@ -59,11 +62,12 @@
             'notice', 'folder-mode', 'upload-mode', 'folder-mode-card', 'upload-mode-card',
             'folder-picker-panel', 'file-picker-panel', 'folder-input', 'file-input',
             'include-subdirectories', 'selection-badge', 'preview-summary', 'file-preview',
+            'file-search-panel', 'file-search', 'file-search-result',
             'clear-selection-btn', 'submit-btn', 'submit-help', 'result-panel',
             'submission-history', 'history-summary', 'history-refresh-btn',
             'history-load-more-btn',
             'stats-refresh-btn', 'stats-period', 'stats-from', 'stats-to',
-            'stats-bank', 'stats-pdf-total', 'stats-mp3-total',
+            'stats-bank', 'stats-filename', 'stats-pdf-total', 'stats-mp3-total',
             'stats-total', 'stats-table-body',
         ].forEach((id) => {
             els[toCamel(id)] = document.getElementById(id);
@@ -76,6 +80,10 @@
         els.folderInput?.addEventListener('change', () => selectFiles(els.folderInput.files, 'folder'));
         els.fileInput?.addEventListener('change', () => selectFiles(els.fileInput.files, 'upload'));
         els.includeSubdirectories?.addEventListener('change', render);
+        els.fileSearch?.addEventListener('input', () => {
+            state.searchQuery = els.fileSearch.value;
+            render();
+        });
         els.clearSelectionBtn?.addEventListener('click', clearSelection);
         els.submitBtn?.addEventListener('click', submitSelection);
         els.historyRefreshBtn?.addEventListener('click', () => loadSubmissionHistory());
@@ -101,6 +109,18 @@
         els.statsBank?.addEventListener('change', () => {
             state.stats.bank = els.statsBank.value;
             loadSubmissionStats();
+        });
+        els.statsFilename?.addEventListener('input', (event) => {
+            if (event.isComposing) return;
+            state.stats.filenameQuery = els.statsFilename.value;
+            const locationParams = new URLSearchParams(window.location.search || '');
+            if (state.stats.filenameQuery.trim()) locationParams.set('q', state.stats.filenameQuery.trim());
+            else locationParams.delete('q');
+            const locationQuery = locationParams.toString();
+            window.history.replaceState(null, '', `${window.location.pathname}${locationQuery ? `?${locationQuery}` : ''}${window.location.hash || ''}`);
+            ++state.stats.requestId;
+            window.clearTimeout(statsSearchTimer);
+            statsSearchTimer = window.setTimeout(loadSubmissionStats, 350);
         });
     }
 
@@ -141,12 +161,16 @@
         state.mode = mode;
         state.files = accepted;
         state.skipped = skipped;
+        state.searchQuery = '';
+        if (els.fileSearch) els.fileSearch.value = '';
         render();
     }
 
     function clearSelection() {
         state.files = [];
         state.skipped = [];
+        state.searchQuery = '';
+        if (els.fileSearch) els.fileSearch.value = '';
         if (els.folderInput) els.folderInput.value = '';
         if (els.fileInput) els.fileInput.value = '';
         render();
@@ -164,8 +188,22 @@
         return Math.max(0, state.files.length - effectiveFiles().length);
     }
 
+    function filesMatchingSearch(files) {
+        const terms = normalizeSearchText(state.searchQuery).trim().split(/\s+/).filter(Boolean);
+        if (!terms.length) return files;
+        return files.filter((item) => {
+            const searchableText = normalizeSearchText(`${item.filename} ${folderRelativePath(item)}`);
+            return terms.every((term) => searchableText.includes(term));
+        });
+    }
+
+    function normalizeSearchText(value) {
+        return String(value || '').normalize('NFKC').toLocaleLowerCase('zh-CN');
+    }
+
     function render() {
         const files = effectiveFiles();
+        const matchingFiles = filesMatchingSearch(files);
         const nestedExcluded = nestedFilesExcludedCount();
         const pdfCount = files.filter((item) => item.mediaType === 'pdf').length;
         const mp3Count = files.filter((item) => item.mediaType === 'mp3').length;
@@ -176,6 +214,12 @@
             ? 'w-fit rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-700'
             : 'w-fit rounded-full bg-slate-100 px-3 py-1 text-xs font-black text-slate-500';
         els.clearSelectionBtn.classList.toggle('hidden', !state.files.length && !state.skipped.length);
+        els.fileSearchPanel?.classList.toggle('hidden', !state.files.length);
+        if (els.fileSearchResult) {
+            els.fileSearchResult.textContent = state.searchQuery.trim()
+                ? `匹配 ${matchingFiles.length} / ${files.length} 个可投递文件；搜索只过滤预览，不影响本次投递。`
+                : `可按文件名或文件夹路径筛选 ${files.length} 个可投递文件；搜索只过滤预览。`;
+        }
         els.submitBtn.disabled = !files.length || state.submitting;
         els.submitHelp.textContent = files.length
             ? `本次将提交 PDF ${pdfCount} 个、MP3 ${mp3Count} 个，共 ${formatBytes(totalBytes)}。`
@@ -188,8 +232,8 @@
         }
 
         els.previewSummary.textContent = `可投递 ${files.length} 个（PDF ${pdfCount} / MP3 ${mp3Count}）${nestedExcluded ? `，未勾选子目录而暂不提交 ${nestedExcluded} 个` : ''}${state.skipped.length ? `，已忽略 ${state.skipped.length} 个不合规文件` : ''}。`;
-        const preview = files.slice(0, 120).map((item) => renderFileRow(item)).join('');
-        const remaining = files.length - Math.min(files.length, 120);
+        const preview = matchingFiles.slice(0, 120).map((item) => renderFileRow(item)).join('');
+        const remaining = matchingFiles.length - Math.min(matchingFiles.length, 120);
         const excluded = [
             ...state.skipped,
             ...(nestedExcluded ? state.files.filter((item) => !files.includes(item)).map((item) => ({ filename: folderRelativePath(item), reason: '未选择包含子文件夹' })) : []),
@@ -199,7 +243,7 @@
                 <div class="grid grid-cols-[92px_minmax(0,1fr)_92px] gap-3 bg-slate-50 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-slate-500">
                     <div>类型</div><div>文件</div><div class="text-right">大小</div>
                 </div>
-                <div class="divide-y divide-slate-100">${preview || '<div class="px-4 py-5 text-sm text-slate-500">没有可投递文件。</div>'}</div>
+                <div class="divide-y divide-slate-100">${preview || `<div class="px-4 py-5 text-sm text-slate-500">${state.searchQuery.trim() ? '没有匹配的文件，请尝试更短的关键词。' : '没有可投递文件。'}</div>`}</div>
             </div>
             ${remaining > 0 ? `<div class="mt-3 text-center text-xs text-slate-500">另有 ${remaining} 个文件将在本次投递中一并处理。</div>` : ''}
             ${excluded.length ? `<div class="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">${excluded.slice(0, 10).map((item) => `${escapeHtml(item.filename)}：${escapeHtml(item.reason)}`).join('<br>')}${excluded.length > 10 ? `<br>另有 ${excluded.length - 10} 个已忽略文件。` : ''}</div>` : ''}
@@ -287,12 +331,14 @@
         state.stats.from = dateParam('from');
         state.stats.to = dateParam('to');
         state.stats.bank = params.get('bank') || '';
+        state.stats.filenameQuery = (params.get('q') || '').slice(0, 200);
         if (['day', 'week', 'month', 'year'].includes(params.get('period'))) {
             state.stats.period = params.get('period');
         }
         if (els.statsPeriod) els.statsPeriod.value = state.stats.period;
         if (els.statsFrom) els.statsFrom.value = state.stats.from;
         if (els.statsTo) els.statsTo.value = state.stats.to;
+        if (els.statsFilename) els.statsFilename.value = state.stats.filenameQuery;
     }
 
     function formatDateInput(value) {
@@ -307,6 +353,10 @@
     }
 
     async function loadSubmissionStats() {
+        if (statsSearchTimer) {
+            window.clearTimeout(statsSearchTimer);
+            statsSearchTimer = null;
+        }
         const stats = state.stats;
         const requestId = ++stats.requestId;
         if (stats.from && stats.to && stats.from > stats.to) {
@@ -326,6 +376,7 @@
                 to: stats.to,
             });
             if (stats.bank) query.set('bank', stats.bank);
+            if (stats.filenameQuery.trim()) query.set('q', stats.filenameQuery.trim());
             const response = await fetch(
                 `${apiBaseUrl()}${WEB_SUBMISSION_STATS_ENDPOINT}?${query.toString()}`,
                 { credentials: 'include' },
@@ -380,7 +431,7 @@
             return;
         }
         if (!stats.rows.length) {
-            els.statsTableBody.innerHTML = '<tr><td colspan="5" class="px-4 py-8 text-center text-sm text-slate-400">所选日期范围内暂无确认发布的文件。</td></tr>';
+            els.statsTableBody.innerHTML = `<tr><td colspan="5" class="px-4 py-8 text-center text-sm text-slate-400">${stats.filenameQuery.trim() ? '没有匹配文件名的已确认发布记录。' : '所选日期范围内暂无确认发布的文件。'}</td></tr>`;
             return;
         }
 
@@ -401,7 +452,7 @@
     function publicationDetailsUrl(bank) {
         const params = new URLSearchParams({
             bank: bank || '未识别', from: state.stats.from, to: state.stats.to,
-            period: state.stats.period,
+            period: state.stats.period, q: state.stats.filenameQuery.trim(),
         });
         return `content-pipeline-bank-detail.html?${params.toString()}`;
     }
@@ -457,6 +508,8 @@
         els.historyLoadMoreBtn.classList.toggle('hidden', !history.hasMore);
         els.historySummary.textContent = activeCount
             ? `${activeCount} 条处理中，将自动刷新`
+            : history.items.some((item) => item?.status === 'pending_verification')
+                ? `${history.items.filter((item) => item?.status === 'pending_verification').length} 条待平台确认 · 最近 ${history.items.length} 条`
             : `仅显示通过本页面提交的记录${history.items.length ? ` · 最近 ${history.items.length} 条` : ''}`;
 
         if (history.loading && !history.items.length) {
@@ -508,8 +561,11 @@
                 : '';
             const cleanStatus = historyStatusMeta(task?.clean_status);
             const publishStatus = task?.publish_status ? historyStatusMeta(task.publish_status) : null;
+            const publishSummary = task?.publish_summary;
             const stageLabel = publishStatus
-                ? `<div class="mt-0.5 text-[10px] font-medium text-slate-500">清洗${cleanStatus.label} · 知识星球发布${publishStatus.label}</div>`
+                ? `<div class="mt-0.5 text-[10px] font-medium text-slate-500">${publishSummary?.awaiting_verification
+                    ? `清洗${cleanStatus.label} · 已提交 ${Number(publishSummary.uploaded_count || publishSummary.submitted_count || 0)} · 回查确认 ${Number(publishSummary.verified_count || 0)} · 待平台确认 ${Number(publishSummary.unconfirmed_count || publishSummary.pending_verify_count || 0)}`
+                    : `清洗${cleanStatus.label} · 知识星球发布${publishStatus.label}`}</div>`
                 : '';
             const errorLabel = task?.error && ['failed', 'partial_failed'].includes(task?.status)
                 ? `<div class="mt-1 break-words text-[10px] leading-4 text-red-700">${escapeHtml(task.error)}</div>`
@@ -559,6 +615,10 @@
             completed: {
                 label: '已完成', icon: 'fa-circle-check',
                 pillClass: 'bg-emerald-50 text-emerald-700', textClass: 'text-emerald-700', barClass: 'bg-emerald-500',
+            },
+            pending_verification: {
+                label: '待平台确认', icon: 'fa-hourglass-half',
+                pillClass: 'bg-amber-50 text-amber-700', textClass: 'text-amber-700', barClass: 'bg-amber-400',
             },
             partial_failed: {
                 label: '部分失败', icon: 'fa-triangle-exclamation',

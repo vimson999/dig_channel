@@ -4,13 +4,15 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, jsonify, request, send_file
 from sqlalchemy import func, select
 from sqlalchemy.orm import load_only
 
 from models import db
+from models.content_pipeline_asset import ContentPipelineAsset
 from models.task import PublicationTask
 from services.content_pipeline.audio_clean_task_service import submit_audio_clean_task as enqueue_audio_clean_task
+from services.content_pipeline.canonical_asset_service import resolve_cleaned_asset
 from services.content_pipeline.pdf_cleaner_adapter import PdfCleanerAdapter
 from services.content_pipeline.pdf_clean_task_service import submit_pdf_clean_task as enqueue_pdf_clean_task
 from services.content_pipeline.retention_cleanup_service import (
@@ -93,20 +95,6 @@ WEB_SUBMISSION_HISTORY_COLUMNS = (
     PublicationTask.updated_at,
     PublicationTask.completed_at,
 )
-
-PUBLISH_HISTORY_COLUMNS = (
-    PublicationTask.id,
-    PublicationTask.status,
-    PublicationTask.current_step,
-    PublicationTask.progress,
-    PublicationTask.error_message,
-    PublicationTask.feature,
-    PublicationTask.source_task_id,
-    PublicationTask.created_at,
-    PublicationTask.updated_at,
-    PublicationTask.completed_at,
-)
-
 
 @bp.route("/pdf-clean/health", methods=["GET"])
 @require_login
@@ -342,7 +330,21 @@ def list_web_content_pipeline_submissions(current_user):
     )
     clean_task_ids = [str(task.id) for task in clean_tasks]
     publish_tasks = (
-        PublicationTask.query.options(load_only(*PUBLISH_HISTORY_COLUMNS))
+        db.session.query(
+            PublicationTask.id,
+            PublicationTask.status,
+            PublicationTask.current_step,
+            PublicationTask.progress,
+            PublicationTask.error_message,
+            PublicationTask.source_task_id,
+            publication_statistics_result_column(
+                db.engine.dialect.name,
+                include_verification=True,
+            ),
+            PublicationTask.created_at,
+            PublicationTask.updated_at,
+            PublicationTask.completed_at,
+        )
         .filter(
             PublicationTask.feature == "zsxq_clean_output_publish",
             PublicationTask.source_task_id.in_(clean_task_ids),
@@ -414,6 +416,9 @@ def web_content_pipeline_submission_statistics(current_user):
 
     try:
         start_date, end_date = _web_publication_date_range()
+        filename_query = str(request.args.get("q") or "").strip()
+        if len(filename_query) > 200:
+            raise ValueError("文件名搜索最多支持 200 个字符")
     except ValueError as exc:
         return jsonify({"success": False, "message": str(exc)}), 400
 
@@ -422,6 +427,7 @@ def web_content_pipeline_submission_statistics(current_user):
     data = summarize_publication_files(
         files, period=period, start_date=start_date, end_date=end_date,
         bank_filter=normalize_publication_bank(request.args.get("bank")),
+        query=filename_query,
     )
     return jsonify({"success": True, "data": data})
 
@@ -439,6 +445,9 @@ def web_content_pipeline_publication_files(current_user):
         start_date, end_date = _web_publication_date_range()
         page = int(request.args.get("page") or 1)
         page_size = int(request.args.get("page_size") or 25)
+        filename_query = str(request.args.get("q") or "").strip()
+        if len(filename_query) > 200:
+            raise ValueError("文件名搜索最多支持 200 个字符")
         if page < 1 or not 1 <= page_size <= 100:
             raise ValueError("页码需大于 0，每页条数需为 1–100")
     except (TypeError, ValueError) as exc:
@@ -451,9 +460,108 @@ def web_content_pipeline_publication_files(current_user):
     )
     data = paginate_publication_files(
         files, bank=bank, start_date=start_date, end_date=end_date,
-        kind=kind, page=page, page_size=page_size,
+        kind=kind, query=filename_query, page=page, page_size=page_size,
     )
     return jsonify({"success": True, "data": data})
+
+
+@bp.route(
+    "/web-submissions/files/<string:publish_task_id>/<int:round_index>/<int:rule_index>/<int:file_index>/download",
+    methods=["GET"],
+)
+@require_login
+def download_web_submission_cleaned_file(
+    current_user, publish_task_id, round_index, rule_index, file_index,
+):
+    """Download only the canonical cleaned output behind a verified web publication."""
+    user_id = str(getattr(current_user, "id", "") or "").strip()
+    publish_task = PublicationTask.query.filter(
+        PublicationTask.id == publish_task_id,
+        PublicationTask.feature == "zsxq_clean_output_publish",
+        PublicationTask.user_id == user_id,
+    ).first()
+    if publish_task is None:
+        return jsonify({"success": False, "message": "未找到可下载的发布文件"}), 404
+
+    clean_task = PublicationTask.query.filter(
+        PublicationTask.id == publish_task.source_task_id,
+        PublicationTask.user_id == user_id,
+        PublicationTask.content_submission_channel == WEB_SUBMISSION_CHANNEL,
+        PublicationTask.content_web_submission_id.isnot(None),
+        PublicationTask.feature.in_(("content_pdf_clean", "content_audio_clean")),
+    ).first()
+    if clean_task is None:
+        return jsonify({"success": False, "message": "未找到可下载的清洗文件"}), 404
+
+    result = publish_task.result if isinstance(publish_task.result, dict) else {}
+    payload = result.get("publish_result") if isinstance(result.get("publish_result"), dict) else result
+    rounds = payload.get("rounds") if isinstance(payload, dict) else None
+    if not isinstance(rounds, list):
+        rounds = [payload] if isinstance(payload, dict) else []
+    if round_index >= len(rounds):
+        return jsonify({"success": False, "message": "未找到可下载的发布文件"}), 404
+
+    run = rounds[round_index]
+    rules = run.get("rules") if isinstance(run, dict) and isinstance(run.get("rules"), list) else []
+    if rule_index >= len(rules):
+        return jsonify({"success": False, "message": "未找到可下载的发布文件"}), 404
+    rule = rules[rule_index]
+    files = rule.get("files") if isinstance(rule, dict) and isinstance(rule.get("files"), list) else []
+    if file_index >= len(files):
+        return jsonify({"success": False, "message": "未找到可下载的发布文件"}), 404
+
+    verified_statuses = {"uploaded", "published", "verified", "success", "succeeded"}
+    verified_files = [
+        item for item in files
+        if isinstance(item, dict) and str(item.get("status") or "").strip().lower() in verified_statuses
+    ]
+    try:
+        verified_count = max(0, int(float((rule or {}).get("verified_count") or 0)))
+    except (AttributeError, TypeError, ValueError):
+        verified_count = 0
+    verification = (rule or {}).get("verification")
+    if not verified_count and isinstance(verification, dict) and verification.get("confirmed"):
+        verified_count = len(verified_files)
+    if file_index >= min(verified_count, len(verified_files)):
+        return jsonify({"success": False, "message": "该文件尚未确认发布"}), 404
+
+    clean_kind = "pdf" if clean_task.feature == "content_pdf_clean" else "mp3"
+    rule_kind = str((rule or {}).get("file_type") or "").strip().lower()
+    normalized_rule_kind = "mp3" if rule_kind in {"audio", "mp3"} else rule_kind
+    if normalized_rule_kind and normalized_rule_kind != clean_kind:
+        return jsonify({"success": False, "message": "发布文件类型与清洗任务不匹配"}), 404
+
+    file_item = verified_files[file_index]
+    recorded_path = str(file_item.get("path") or "").strip()
+    if not recorded_path:
+        return jsonify({"success": False, "message": "该历史记录未保存清洗文件位置"}), 404
+    try:
+        cleaned_path = Path(recorded_path).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return jsonify({"success": False, "message": "清洗文件当前不可用"}), 404
+
+    media_type = "pdf" if clean_kind == "pdf" else "audio"
+    matching_assets = ContentPipelineAsset.query.filter(
+        ContentPipelineAsset.canonical_task_id == str(clean_task.id),
+        ContentPipelineAsset.media_type == media_type,
+        ContentPipelineAsset.cleaned_path == str(cleaned_path),
+    ).all()
+    if len(matching_assets) != 1:
+        return jsonify({"success": False, "message": "清洗文件当前不可用"}), 404
+    asset = matching_assets[0]
+    resolution = resolve_cleaned_asset(asset, media_type=media_type)
+    if resolution.path is None or resolution.path != cleaned_path:
+        return jsonify({"success": False, "message": "清洗文件当前不可用"}), 404
+
+    download_name = safe_filename(str(asset.filename or resolution.path.name))
+    response = send_file(
+        resolution.path,
+        as_attachment=True,
+        download_name=download_name,
+        max_age=0,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _web_publication_date_range():
@@ -557,6 +665,7 @@ def _web_submission_history_item(
         if not kind:
             continue
         publish_task = publish_by_source.get(str(clean_task.id))
+        publish_summary = _web_publish_verification_summary(publish_task)
         status_source = (
             publish_task
             if str(clean_task.status or "").lower() == "completed" and publish_task
@@ -577,6 +686,7 @@ def _web_submission_history_item(
                     if publish_task
                     else None
                 ),
+                "publish_summary": publish_summary,
                 "files_count": int(clean_task.content_clean_files_count or 0),
                 "success_count": int(clean_task.content_clean_success_count or 0),
                 "failed_count": int(clean_task.content_clean_failed_count or 0),
@@ -634,7 +744,63 @@ def _web_submission_task_status(clean_task, publish_task):
         publish_status = _normalized_history_status(publish_task.status)
         if publish_status in {"pending", "processing", "failed"}:
             return publish_status
+        if (_web_publish_verification_summary(publish_task) or {}).get("awaiting_verification"):
+            return "pending_verification"
     return "partial_failed" if failed_count else "completed"
+
+
+def _web_publish_verification_summary(publish_task):
+    if publish_task is None:
+        return None
+
+    result = getattr(publish_task, "result", None)
+    result = result if isinstance(result, dict) else {}
+    payload = result.get("publish_result") if isinstance(result.get("publish_result"), dict) else result
+    projected_rules = payload.get("rules") if isinstance(payload, dict) else None
+    rounds = payload.get("rounds") if isinstance(payload, dict) else None
+    if isinstance(projected_rules, list):
+        rules = projected_rules
+    elif isinstance(rounds, list):
+        rules = [
+            rule
+            for round_result in rounds
+            if isinstance(round_result, dict)
+            for rule in (round_result.get("rules") if isinstance(round_result.get("rules"), list) else [])
+            if isinstance(rule, dict)
+        ]
+    elif isinstance(payload, dict):
+        rules = payload.get("rules") if isinstance(payload.get("rules"), list) else []
+    else:
+        rules = []
+
+    totals = {"submitted": 0, "uploaded": 0, "verified": 0, "pending": 0}
+    awaiting_verification = False
+    for rule in rules:
+        verification = rule.get("verification") if isinstance(rule.get("verification"), dict) else {}
+        submitted = _as_non_negative_int(rule.get("submitted_count"))
+        uploaded = _as_non_negative_int(rule.get("uploaded_count"))
+        verified = _as_non_negative_int(rule.get("verified_count"))
+        pending = _as_non_negative_int(rule.get("pending_verify_count"))
+        totals["submitted"] += submitted
+        totals["uploaded"] += uploaded
+        totals["verified"] += verified
+        totals["pending"] += pending
+        if pending or (
+            (verification.get("status") == "pending" or rule.get("status") == "partial")
+            and uploaded > verified
+        ):
+            awaiting_verification = True
+
+    if not any(totals.values()):
+        return None
+    return {
+        "submitted_count": totals["submitted"],
+        "uploaded_count": totals["uploaded"],
+        "verified_count": totals["verified"],
+        "pending_verify_count": totals["pending"],
+        "unconfirmed_count": max(totals["pending"], totals["uploaded"] - totals["verified"], 0),
+        "awaiting_verification": awaiting_verification,
+    }
 
 
 def _aggregate_history_status(statuses):
@@ -650,6 +816,8 @@ def _aggregate_history_status(statuses):
         return "pending"
     if "failed" in statuses or "partial_failed" in statuses:
         return "partial_failed"
+    if "pending_verification" in statuses:
+        return "pending_verification"
     return "pending"
 
 

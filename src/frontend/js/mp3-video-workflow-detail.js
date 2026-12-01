@@ -951,7 +951,7 @@ class Mp3VideoWorkflowDetailPage {
                     ${images.map((item) => `
                         <div class="overflow-hidden rounded-md border border-slate-200 bg-slate-50">
                             <a href="${this.absoluteUrl(item.url)}" target="_blank" rel="noopener noreferrer" class="block">
-                                <img src="${this.absoluteUrl(item.url)}" alt="${this.escapeAttr(item.label)}" class="aspect-video w-full object-cover">
+                                <img src="${this.absoluteUrl(item.url)}" alt="${this.escapeAttr(item.label)}" class="${item.key === 'finance_cover' ? 'aspect-[4/3] object-contain' : 'aspect-video object-cover'} w-full">
                             </a>
                             <div class="space-y-2 px-2 py-2">
                                 <div class="text-xs font-bold text-slate-600">${this.escape(item.label)}</div>

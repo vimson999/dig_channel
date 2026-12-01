@@ -242,6 +242,28 @@ class ContentPipelineWebSubmissionStatsApiTest(unittest.TestCase):
                     "mp3": 0,
                     "total": 2,
                 })
+
+                search_url = "/api/v1/content-pipeline/web-submissions/statistics"
+                apple = self.client.get(search_url, query_string={
+                    "from": "2026-10-14", "to": "2026-10-15", "q": "APPLE",
+                }).get_json()["data"]
+                self.assertEqual(apple["totals"], {"pdf": 1, "mp3": 0, "total": 1})
+                self.assertEqual([row["investment_bank"] for row in apple["rows"]], ["高盛"])
+                apple_detail = self.client.get(details_url, query_string={
+                    "bank": "高盛", "from": "2026-10-14", "to": "2026-10-15", "q": "APPLE",
+                }).get_json()["data"]
+                self.assertEqual(apple_detail["totals"], apple["totals"])
+                self.assertIn("Apple", apple_detail["items"][0]["filename"])
+
+                audio = self.client.get(search_url, query_string={
+                    "from": "2026-10-14", "to": "2026-10-15", "q": "政策",
+                }).get_json()["data"]
+                self.assertEqual(audio["totals"], {"pdf": 0, "mp3": 1, "total": 1})
+                no_cross_bank = self.client.get(search_url, query_string={
+                    "from": "2026-10-14", "to": "2026-10-15", "q": "政策", "bank": "高盛",
+                }).get_json()["data"]
+                self.assertEqual(no_cross_bank["totals"]["total"], 0)
+                self.assertEqual(self.client.get(search_url, query_string={"q": "a" * 201}).status_code, 400)
             finally:
                 db.session.remove()
                 db.drop_all()

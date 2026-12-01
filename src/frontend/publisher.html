@@ -444,6 +444,18 @@
                                             秒
                                         </label>
                                     </div>
+                                    <div class="space-y-2 rounded-2xl border border-blue-100 bg-white/70 px-3 py-2">
+                                        <label class="flex items-center gap-2 text-xs font-bold text-slate-700">
+                                            <input type="checkbox" name="bili_limited_free_enabled" id="bili_limited_free_enabled" class="w-4 h-4 text-blue-600 rounded" disabled>
+                                            限时免费
+                                        </label>
+                                        <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                                            <input type="datetime-local" name="bili_limited_free_start" id="bili_limited_free_start" aria-label="限时免费开始时间" class="min-w-[210px] flex-1 rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-700 disabled:bg-slate-100" disabled>
+                                            <span>至</span>
+                                            <input type="datetime-local" name="bili_limited_free_end" id="bili_limited_free_end" aria-label="限时免费结束时间" class="min-w-[210px] flex-1 rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-700 disabled:bg-slate-100" disabled>
+                                        </div>
+                                        <p class="text-[11px] text-slate-400">开启充电后自动启用；默认开始为发布时间后 2 天，截止为发布时间后 1 年，可手动修改。</p>
+                                    </div>
                                 </div>
                             </div>
 
@@ -582,6 +594,6 @@
     <script src="js/upload-success-sound.js?v=20260905-upload-success-sound"></script>
     <script src="js/publisher/renderer.js?v=20260627-vertical-cover-aesthetic"></script>
     <script src="js/publisher/services.js?v=0227"></script>
-    <script src="js/publisher/main.js?v=20260905-upload-sound-consumer"></script>
+    <script src="js/publisher/main.js?v=20261201-limited-free-one-year"></script>
 </body>
 </html>

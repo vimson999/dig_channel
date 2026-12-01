@@ -28,6 +28,7 @@ from models.zsxq_sync import ZsxqAttachment, ZsxqTopic  # noqa: E402
 from services.bilibili_publish import (  # noqa: E402
     bilibili_upload_execution_context,
     bilibili_upload_children,
+    charging_pay_from_payload,
     create_bilibili_upload_task,
     enqueue_bilibili_upload_task,
     retry_bilibili_upload_child,
@@ -2337,6 +2338,7 @@ class ReportAudioWorkflowApiTest(unittest.TestCase):
                         "upower_unit_price": 30,
                         "upower_mode": 1,
                         "member_first": {"exp_time": 300},
+                        "limited_free": {"enabled": True, "start_time": 1_800_000_600, "end_time": 1_800_087_000},
                     },
                 },
             )
@@ -2372,6 +2374,19 @@ class ReportAudioWorkflowApiTest(unittest.TestCase):
         self.assertEqual(context.charging_pay["preview"]["start_time"], 2)
         self.assertEqual(context.charging_pay["preview"]["end_time"], 8)
         self.assertEqual(context.charging_pay["upower_level_id"], "level-1")
+        self.assertEqual(context.charging_pay["limited_free"], {
+            "enabled": True,
+            "start_time": 1_800_000_600,
+            "end_time": 1_800_087_000,
+        })
+
+    def test_bilibili_limited_free_rejects_incomplete_or_reversed_window(self):
+        for window in (
+            {"enabled": True, "start_time": 1_800_000_000},
+            {"enabled": True, "start_time": 1_800_000_100, "end_time": 1_800_000_000},
+        ):
+            with self.subTest(window=window), self.assertRaisesRegex(ValueError, "限时免费"):
+                charging_pay_from_payload({"charging_pay": {"enabled": True, "limited_free": window}})
 
     def test_bilibili_result_patch_compiles_to_one_postgresql_jsonb_update(self):
         from tasks import publisher as publisher_tasks

@@ -16,7 +16,7 @@ const source = fs.readFileSync(scriptPath, 'utf8').replace(
 );
 
 for (const id of [
-    'stats-period', 'stats-from', 'stats-to', 'stats-bank',
+    'stats-period', 'stats-from', 'stats-to', 'stats-bank', 'stats-filename',
     'stats-pdf-total', 'stats-mp3-total', 'stats-total', 'stats-table-body',
 ]) {
     assert(html.includes(`id="${id}"`), `statistics view must expose ${id}`);
@@ -41,6 +41,7 @@ hooks.els.statsTableBody = { innerHTML: '' };
 hooks.state.stats.totals = { pdf: 3, mp3: 2, total: 5 };
 hooks.state.stats.from = '2026-10-14';
 hooks.state.stats.to = '2026-10-15';
+hooks.state.stats.filenameQuery = 'Apple';
 hooks.state.stats.rows = [
     {
         period: '2026-10-14',
@@ -65,6 +66,7 @@ assert.equal(detailUrl.pathname, '/content-pipeline-bank-detail.html');
 assert.equal(detailUrl.searchParams.get('bank'), '高盛');
 assert.equal(detailUrl.searchParams.get('from'), '2026-10-14');
 assert.equal(detailUrl.searchParams.get('to'), '2026-10-15');
+assert.equal(detailUrl.searchParams.get('q'), 'Apple', 'detail links must preserve the file-name filter');
 assert.equal((hooks.els.statsTableBody.innerHTML.match(/<td\b/g) || []).length, 5);
 assert.match(hooks.els.statsTableBody.innerHTML, /<td[^>]*>3<\/td>/);
 assert.match(hooks.els.statsTableBody.innerHTML, /<td[^>]*>2<\/td>/);
@@ -82,9 +84,11 @@ assert.equal(hooks.state.stats.rows[0].investment_bank, '旧日期', 'rendering 
 
 async function verifyActiveSubmissionPollingDoesNotRepeatStatistics() {
     const requests = [];
+    const requestQueries = [];
     let historyRequests = 0;
     let initialize;
     let poll;
+    let scheduledSearch;
     const elements = {};
     const makeElement = () => ({
         value: '', checked: false, disabled: false, textContent: '', innerHTML: '',
@@ -103,7 +107,14 @@ async function verifyActiveSubmissionPollingDoesNotRepeatStatistics() {
         },
         window: {
             API_BASE_URL: '/api/v1',
-            location: { search: '', assign() {} },
+            location: { pathname: '/content-pipeline-submit.html', search: '', hash: '', assign() {} },
+            history: {
+                replaceState(_state, _title, location) {
+                    runtime.window.location.search = new URL(location, 'http://localhost').search;
+                },
+            },
+            setTimeout(callback) { scheduledSearch = callback; return 1; },
+            clearTimeout() { scheduledSearch = null; },
             setInterval(callback, delay) {
                 assert.equal(delay, 10000);
                 poll = callback;
@@ -113,6 +124,7 @@ async function verifyActiveSubmissionPollingDoesNotRepeatStatistics() {
         fetch: async (url) => {
             const parsed = new URL(url, 'http://localhost');
             requests.push(parsed.pathname);
+            requestQueries.push(parsed.searchParams.get('q'));
             if (parsed.pathname.endsWith('/web-submissions/statistics')) {
                 return { ok: true, json: async () => ({ success: true, data: {
                     rows: [], totals: { pdf: 0, mp3: 0, total: 0 }, filters: { banks: [] },
@@ -159,6 +171,19 @@ async function verifyActiveSubmissionPollingDoesNotRepeatStatistics() {
     poll();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(requests.length, 5, 'terminal histories stop the active-task polling loop');
+
+    elements['stats-filename'].value = '小米';
+    elements['stats-filename'].handlers.input({ isComposing: false });
+    assert.equal(new URLSearchParams(runtime.window.location.search).get('q'), '小米');
+    const search = scheduledSearch;
+    search();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(requests.at(-1), '/api/v1/content-pipeline/web-submissions/statistics');
+    assert.equal(requestQueries.at(-1), '小米', 'file name must be sent to the statistics API');
+
+    elements['stats-filename'].value = '';
+    elements['stats-filename'].handlers.input({ isComposing: false });
+    assert.equal(new URLSearchParams(runtime.window.location.search).get('q'), null);
 }
 
 verifyActiveSubmissionPollingDoesNotRepeatStatistics()

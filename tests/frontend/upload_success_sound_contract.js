@@ -31,13 +31,13 @@ for (const page of [
 }
 
 for (const [page, consumerPattern] of [
-  ['src/frontend/mp3-video-workflow-detail.html', /js\/bilibili-publish-panel\.js\?v=20260905-upload-sound-consumer/],
+  ['src/frontend/mp3-video-workflow-detail.html', /js\/bilibili-publish-panel\.js\?v=20261201-limited-free-one-year/],
   ['src/frontend/mp3-video-workflow-detail.html', /js\/platform-browser-publish-panel\.js\?v=20260905-upload-sound-consumer/],
-  ['src/frontend/report-audio-workflow-detail.html', /js\/bilibili-publish-panel\.js\?v=20260905-upload-sound-consumer/],
+  ['src/frontend/report-audio-workflow-detail.html', /js\/bilibili-publish-panel\.js\?v=20261201-limited-free-one-year/],
   ['src/frontend/report-audio-workflow-detail.html', /js\/platform-browser-publish-panel\.js\?v=20260905-upload-sound-consumer/],
   ['src/frontend/douyin-publish-test.html', /js\/platform-browser-publish-test\.js\?v=20260905-upload-sound-consumer/],
   ['src/frontend/wechat-channels-publish-test.html', /js\/platform-browser-publish-test\.js\?v=20260905-upload-sound-consumer/],
-  ['src/frontend/publisher.html', /js\/publisher\/main\.js\?v=20260905-upload-sound-consumer/],
+  ['src/frontend/publisher.html', /js\/publisher\/main\.js\?v=20261201-limited-free-one-year/],
 ]) {
   assert.match(read(page), consumerPattern, `${page} must refresh its upload sound consumer`);
 }

@@ -108,7 +108,7 @@ window.pageAccessGuard = pageAccessGuard;
 
 // Capture while this script is executing; DOMContentLoaded has no currentScript.
 const sharedNavigationStylesheet = new URL(
-    '../css/shared-navigation.css?v=20261004-2',
+    '../css/shared-navigation.css?v=20261123-native-status-footer-1',
     document.currentScript?.src || new URL('js/shared-navigation.js', window.location.href)
 ).href;
 
@@ -150,11 +150,9 @@ class SharedNavigation {
     getNavigationHTML() {
         const statusBarHTML = document.getElementById('status-bar') ? '' : `
         <!-- 状态提示栏 -->
-        <div id="status-bar" class="hidden fixed top-20 right-6 z-[9999] max-w-[min(360px,calc(100vw-2rem))] rounded-full bg-white/95 border border-blue-100 text-blue-700 px-4 py-2.5 text-sm shadow-lg backdrop-blur">
-            <div class="flex items-center justify-center whitespace-nowrap">
-                <div class="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600 mr-2"></div>
-                <span id="status-text">正在加载...</span>
-            </div>
+        <div id="status-bar" class="shared-nav-status-bar hidden" role="status" aria-live="polite">
+            <span class="shared-nav-status-spinner" aria-hidden="true"></span>
+            <span id="status-text">正在加载...</span>
         </div>
         `;
         const toastHTML = document.getElementById('toast-container') ? '' :
@@ -783,8 +781,8 @@ class SharedNavigation {
 
     getFooterHTML() {
         return `
-        <footer class="mt-12 border-t border-gray-200 bg-white" role="contentinfo">
-            <div class="mx-auto flex max-w-[1440px] flex-col gap-2 px-6 py-6 text-xs text-gray-500 sm:flex-row sm:items-center sm:justify-between">
+        <footer class="shared-nav-footer" role="contentinfo">
+            <div class="shared-nav-footer-inner">
                 <span>© ${new Date().getFullYear()} Shioa 内容生产平台</span>
                 <span>任务可追踪 · 凭据加密存储 · 发布状态如实记录</span>
             </div>
