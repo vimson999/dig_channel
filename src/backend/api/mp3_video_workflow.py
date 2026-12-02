@@ -493,8 +493,16 @@ def create_job(current_user):
         try:
             if source_mode != "ds_response" or not isinstance(agent_audio_options, dict):
                 raise ValueError("agent_audio_options 仅支持 ds_response 对象参数")
-            if set(agent_audio_options) != {"offsets", "fade_in_seconds", "planner_mode"}:
+            required_options = {"offsets", "fade_in_seconds", "planner_mode"}
+            if not required_options.issubset(agent_audio_options) or set(agent_audio_options) - required_options - {"wsj_cover_path", "wsj_cover_sha256"}:
                 raise ValueError("agent_audio_options 字段不完整或含未知字段")
+            cover_path = agent_audio_options.get("wsj_cover_path")
+            cover_sha256 = agent_audio_options.get("wsj_cover_sha256")
+            if (cover_path is None) != (cover_sha256 is None):
+                raise ValueError("WSJ 封面路径和 SHA-256 必须同时提供")
+            if cover_path is not None:
+                from services.mp3_video_workflow import validate_agent_wsj_cover
+                validate_agent_wsj_cover(cover_path, cover_sha256)
             if agent_audio_options["planner_mode"] != "local":
                 raise ValueError("智能体规划必须为 local")
             offsets = agent_audio_options["offsets"]
