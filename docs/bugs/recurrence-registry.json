@@ -54,6 +54,7 @@
       "latest_watchdog_guardrail": "Watchdog 的卡死判定、告警和自愈重启只允许加载决策实际消费的字段；仪表盘计数、跨表业务快照和展示聚合必须由显式 include 开关按需获取，minute loop 禁止用 force_refresh 绕过缓存。契约必须同时证明 watchdog 路径零展示 SQL、完整控制面字段保持兼容。",
       "latest_watchdog_runtime_observation": "2026-09-02 固定窗确认从2026-08-31 14:38:18切点至2026-09-02 06:00三个report-video展示聚合origin持续为0，已覆盖超过24小时和下一固定窗；本项获得runtime acceptance。根因簇仍因其他阻塞记录保持runtime_replaced。",
       "blocking_records": [
+        "2026-12-02-tailscale-41641-nat-pinning-ssh-tunnel-cutover.md",
         "2026-09-21-zsxq-explicit-empty-source-refs-legacy-fallback.md",
         "2026-09-18-zsxq-schedule-db-error-enabled-disabled-targets.md",
         "2026-09-16-host-reboot-tailscale-auth-route-fallback-outage.md",
@@ -176,8 +177,11 @@
         "2026-09-18-zsxq-schedule-db-error-enabled-disabled-targets.md",
         "2026-09-21-zsxq-explicit-empty-source-refs-legacy-fallback.md",
         "2026-09-27-remote-old-runtime-production-db-sessions.md",
-        "2026-10-16-content-pipeline-statistics-polling-query-timeout.md"
-      ]
+        "2026-10-16-content-pipeline-statistics-polling-query-timeout.md",
+        "2026-11-30-tailscale-control-proxy-and-data-path-jitter.md",
+        "2026-12-02-tailscale-41641-nat-pinning-ssh-tunnel-cutover.md"
+      ],
+      "daily_2026_12_02": "11-29与12-02连续复发Tailscale退回海外DERP(lax/den)致PgBouncer连接池耗空、13点档124次connect_timeout与API 30-130s/5xx。腾讯云安全组放行UDP:41641后抓包对照确认非41641源端口13/13直达而MacBook固定41641源端口0/18到达（多线NAT粘滞/冲突）。已部署launchd常驻自动重连SSH隧道(127.0.0.1:15432/16379->121.4.126.31:22)并经restart-dev-stack.sh整栈重启；PgBouncer 6/6热连接切至127.0.0.1:15432、PG最低27.7ms、Redis 27.8-32.3ms、核心API恢复0.46-1.0s/200。状态RUNTIME_REPLACED/OBSERVING，待24小时自然高峰窗观察。"
     },
     {
       "key": "ORCH-PARENT-CHILD-STATE",

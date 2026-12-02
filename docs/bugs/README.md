@@ -6,6 +6,10 @@
 
 复发根因登记表：[`recurrence-registry.json`](recurrence-registry.json)。正式回顾归档在 [`reviews/`](reviews/)。
 
+2026-12-02 切换常驻 SSH 隧道：[Tailscale 41641 源端口多线 NAT 粘滞触发绕美中继与常驻 SSH 隧道切换](2026-12-02-tailscale-41641-nat-pinning-ssh-tunnel-cutover.md)。11-29 与 12-02 再次因 Tailscale 退回海外 `DERP(lax/den)` 触发 PgBouncer 大量 `connect_timeout`、连接池耗空与全站 30–130s/5xx；放行云安全组 `UDP:41641` 并抓包对照确认非 41641 源端口 13/13 直达而 MacBook 固定 41641 源端口 0/18 到达（多线 NAT 粘滞/冲突）。已部署开机自启断线重连 LaunchAgent SSH 隧道（模板见 [`../operations/com.dig-ytb.tencent-ssh-tunnel.plist.example`](../operations/com.dig-ytb.tencent-ssh-tunnel.plist.example)）并安全重启整栈，实测 PG 最低 27.7ms、Redis 27.8–32.3ms、核心 API 从 35–63s 5xx 恢复至 0.46–1.0s 200；状态 `RUNTIME_REPLACED/OBSERVING`，待 24 小时自然高峰窗观察。
+
+2026-11-30 现场排查：[Tailscale 协调连接修复与数据链路抖动](2026-11-30-tailscale-control-proxy-and-data-path-jitter.md)。修复 macOS Tailscale `UseSystemProxy` 协调服务连通性，新增只读网络健康诊断脚本并完成临时 SSH 备路初验，保留观察。
+
 2026-11-12 修正：[MP3 新任务默认跳过封皮确认](2026-11-12-mp3-workflow-default-bypassed-cover-review.md)。上一轮误将完整视频设为默认，导致 `c50f86fc...` 自动合成；现已恢复关键帧预览默认、明示手动确认步骤，线上 HTML 和定向测试通过，待新任务后窗验收。
 
 2026-11-11 MP3 现场跟进：[跨运行体素材路径误判与视频续跑](2026-10-27-mp3-waiting-parent-processing-orphan-requeued.md)。两条任务已产出横竖屏 H.264/AAC 成片并通过 ffprobe；同一缺文件指纹再次出现，旧运行体隔离仍 OPEN。
