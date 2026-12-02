@@ -418,6 +418,7 @@ def status_payload() -> Dict[str, Any]:
         "transcript_model": transcript_model() if transcript_configured else None,
         "business_feature": FEATURE_NAME,
         "ima_agent_audio_v1": True,
+        "agent_wsj_cover_v1": True,
         "video_speeds": dict(DEFAULT_VIDEO_SPEEDS),
     }
 
@@ -1189,8 +1190,22 @@ def process_job(task_id: str, wait_hint: Optional[Dict[str, Any]] = None) -> boo
             )}
             _update_result(task_key, {"artifacts": artifacts})
         wsj_cover = artifacts.get(WSJ_ARTIFACT_KEY) or {}
+        agent_cover_options = workflow.get("agent_audio_options") or {}
+        agent_cover_path = agent_cover_options.get("wsj_cover_path")
+        agent_cover_sha256 = agent_cover_options.get("wsj_cover_sha256")
+        if agent_cover_path and (
+            wsj_cover.get("source_sha256") != agent_cover_sha256
+            or not _image_file_ready(wsj_cover.get("path"), expected_size=WSJ_ARTIFACT_SIZE)
+        ):
+            wsj_cover = import_agent_wsj_cover(
+                task_key, agent_cover_path, agent_cover_sha256, created_at=created_at,
+            )
+            wsj_cover["title_lines"] = plan.get("wsj_title_lines")
+            artifacts = {**artifacts, WSJ_ARTIFACT_KEY: wsj_cover}
+            _update_result(task_key, {"artifacts": artifacts})
         wsj_copy_changed = (
             bool(plan.get("wsj_title_lines"))
+            and not agent_cover_path
             and not wsj_cover.get("manual_title_text")
             and wsj_cover.get("title_lines") != plan["wsj_title_lines"]
         )
@@ -2883,6 +2898,53 @@ def generate_wsj_visual(
         "template_version": WSJ_ARTIFACT_VERSION,
         "generated_at": generated_at.isoformat() + "Z",
         "title_lines": rows,
+    }
+
+
+def validate_agent_wsj_cover(path: str, sha256: str) -> Path:
+    """Accept only a verified image from the team's dated cover directory."""
+    candidate = Path(str(path or ""))
+    if not candidate.is_absolute() or candidate.is_symlink() or candidate.suffix.lower() != ".png":
+        raise ValueError("WSJ 封面必须是批次 covers 目录中的绝对 PNG 路径")
+    resolved = candidate.resolve()
+    downloads = (Path.home() / "Downloads").resolve()
+    try:
+        parts = resolved.relative_to(downloads).parts
+    except ValueError:
+        raise ValueError("WSJ 封面必须位于 Downloads 批次目录") from None
+    if len(parts) < 6 or not re.fullmatch(r"\d{4}", parts[0]) or parts[1] != "batches" or parts[3] != "covers":
+        raise ValueError("WSJ 封面必须位于 Downloads/MMDD/batches/<批次>/covers/<音频>/")
+    if not resolved.is_file() or not 0 < resolved.stat().st_size <= 20 * 1024 * 1024:
+        raise ValueError("WSJ 封面文件不存在、为空或超过 20 MB")
+    if not re.fullmatch(r"[0-9a-f]{64}", str(sha256 or "")):
+        raise ValueError("WSJ 封面 SHA-256 无效")
+    hasher = hashlib.sha256()
+    with resolved.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            hasher.update(block)
+    if hasher.hexdigest() != sha256:
+        raise ValueError("WSJ 封面 SHA-256 与文件不符")
+    try:
+        with Image.open(resolved) as image:
+            if image.format != "PNG" or image.size != (1440, 1080):
+                raise ValueError("WSJ 封面必须是 1440×1080 PNG")
+            image.verify()
+    except (OSError, SyntaxError) as exc:
+        raise ValueError(f"WSJ 封面图片无效: {exc}") from None
+    return resolved
+
+
+def import_agent_wsj_cover(job_id: str, path: str, sha256: str, *, created_at=None) -> Dict[str, Any]:
+    source = validate_agent_wsj_cover(path, sha256)
+    target = artifact_path_for_job(job_id, "wsj_cover_agent", "png", created_at)
+    with Image.open(source) as image:
+        image.convert("RGB").resize(WSJ_ARTIFACT_SIZE, Image.Resampling.LANCZOS).save(target)
+    return {
+        **_artifact_meta(target, "WSJ 封皮 / 背景图", renderer="agent:wsj-market-cover"),
+        "template_version": WSJ_ARTIFACT_VERSION,
+        "generated_at": datetime.utcnow().isoformat() + "Z",
+        "source_path": str(source),
+        "source_sha256": sha256,
     }
 
 
