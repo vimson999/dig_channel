@@ -11,7 +11,12 @@ from services.runtime_guard import (
     release_db_session_quietly,
     retry_exception_types,
 )
-from services.mp3_video_workflow import mark_job_failed_if_unfinished, mark_job_failed_safely, process_job
+from services.mp3_video_workflow import (
+    AudioSourceUnavailable,
+    mark_job_failed_if_unfinished,
+    mark_job_failed_safely,
+    process_job,
+)
 
 
 logger = logging.getLogger("MP3_VIDEO_WORKFLOW_TASK")
@@ -42,6 +47,15 @@ def process_mp3_video_workflow_job(self, task_id, wait_hint=None):
             return result
         except retry_exception_types():
             raise
+        except AudioSourceUnavailable as exc:
+            retries = int(self.request.retries or 0)
+            if retries < 3:
+                logger.warning("MP3 audio source unavailable; retrying same job %s/3: %s", retries + 1, exc)
+                release_db_session_quietly()
+                raise self.retry(exc=exc, countdown=15 * (retries + 1), max_retries=3)
+            logger.error("MP3 audio source still unavailable after 3 retries: %s", exc)
+            mark_job_failed_safely(task_id, str(exc), notify=True)
+            return False
         except Exception as exc:
             if is_retryable_db_error(exc):
                 logger.warning("MP3 video workflow database connection failed; retrying: %s", exc)

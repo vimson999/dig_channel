@@ -1,3 +1,4 @@
+import os
 import sys
 import tempfile
 import threading
@@ -20,6 +21,12 @@ from apis.v1 import celery_monitor  # noqa: E402
 
 
 class CeleryMonitorWatchdogTest(unittest.TestCase):
+    def test_default_watchdog_services_uses_default_service_list(self):
+        with patch.dict(os.environ, {"CELERY_AUTO_HEAL_SERVICES": "default"}):
+            services = celery_monitor._watchdog_services()
+
+        self.assertEqual(services, list(celery_monitor.DEFAULT_WATCHDOG_SERVICES))
+
     def test_foreign_checkout_worker_is_reported_as_runtime_topology_conflict(self):
         service = {
             "label": "MP3",
