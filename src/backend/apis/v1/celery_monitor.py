@@ -24,23 +24,18 @@ WATCHDOG_STATE_FILE = RUNTIME_DIR / "watchdog_state.json"
 PAUSED_SERVICES_FILE = RUNTIME_DIR / "paused_services.json"
 WATCHDOG_LOG_FILE = LOG_DIR / "celery_watchdog.log"
 WATCHDOG_SCRIPT = PROJECT_ROOT / "scripts" / "dev" / "run-celery-watchdog.sh"
-DEFAULT_WATCHDOG_SERVICES = (
+DEFAULT_MANAGED_CELERY_SERVICES = (
     "render",
     "platform_upload",
     "cloud_tts",
-    "doubao_browser_tts",
-    "report_pdf_gemini",
-    "report_audio_workflow",
-    "report_script_material_workflow",
-    "report_visual_plan",
-    "report_top10_workflow",
     "mp3_video_workflow",
-    "zsxq_sync",
-    "zsxq_workflow",
     "zsxq_publish",
-    "podcast_visualizer",
-    "report_video",
     "content_pipeline",
+    "workflow_notify",
+)
+DEFAULT_WATCHDOG_SERVICES = tuple(
+    service_id for service_id in DEFAULT_MANAGED_CELERY_SERVICES
+    if service_id != "workflow_notify"
 )
 
 BUSINESS_TASK_FEATURES = {
@@ -932,6 +927,8 @@ def _watchdog_services():
     if raw:
         if raw.strip().lower() == "all":
             service_ids = list(SERVICES.keys())
+        elif raw.strip().lower() == "default":
+            service_ids = list(DEFAULT_WATCHDOG_SERVICES)
         else:
             service_ids = [item.strip() for item in raw.split(",") if item.strip()]
     else:
@@ -2983,14 +2980,22 @@ def restart(service_id):
 
 @bp.route("/restart-all", methods=["POST"])
 def restart_all():
-    """Restart all managed Celery workers, watchdog, and currently running schedulers."""
+    """Restart configured Celery workers, watchdog, and running schedulers."""
     try:
+        from services.backend_process_bootstrap import _selected_ids
+
         data = request.get_json(silent=True) or {}
         start_all_schedulers = bool(data.get("start_all_schedulers"))
         include_paused = bool(data.get("include_paused"))
         force = bool(data.get("force"))
         celery_results = {}
         scheduler_results = {}
+        managed_ids = _selected_ids(
+            os.environ.get("BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES"),
+            default=DEFAULT_MANAGED_CELERY_SERVICES,
+            allowed=SERVICES.keys(),
+        )
+        managed_services = {service_id: SERVICES[service_id] for service_id in managed_ids}
 
         if not force:
             stop_guards = _restart_all_stop_guards()
@@ -3004,7 +3009,7 @@ def restart_all():
         watchdog_stop = _stop_watchdog()
 
         paused_services = _load_paused_services()
-        for service_id, service in SERVICES.items():
+        for service_id, service in managed_services.items():
             if service_id in paused_services and not include_paused:
                 celery_results[service_id] = {
                     "label": service.get("label") or service_id,
@@ -3036,7 +3041,7 @@ def restart_all():
 
         time.sleep(0.8)
 
-        for service_id, service in SERVICES.items():
+        for service_id, service in managed_services.items():
             if celery_results.get(service_id, {}).get("skipped"):
                 continue
             celery_results[service_id]["start"] = _start_service(
@@ -3077,7 +3082,7 @@ def restart_all():
             "success": True,
             "data": {
                 "summary": {
-                    "celery_total": len(SERVICES),
+                    "celery_total": len(managed_services),
                     "celery_started": celery_started,
                     "celery_online": celery_online,
                     "celery_skipped": celery_skipped,

@@ -3,9 +3,30 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 from services import backend_process_bootstrap as bootstrap
+from apis.v1 import celery_monitor
 
 
 class BackendProcessBootstrapTest(unittest.TestCase):
+    def test_default_workers_and_watchdog_track_recently_used_queues(self):
+        managed = celery_monitor.DEFAULT_MANAGED_CELERY_SERVICES
+        self.assertEqual(
+            managed,
+            (
+                "render", "platform_upload", "cloud_tts", "mp3_video_workflow",
+                "zsxq_publish", "content_pipeline", "workflow_notify",
+            ),
+        )
+        self.assertEqual(
+            bootstrap._selected_ids("default", default=managed, allowed=celery_monitor.SERVICES),
+            list(managed),
+        )
+        self.assertEqual(
+            celery_monitor.DEFAULT_WATCHDOG_SERVICES,
+            tuple(service_id for service_id in managed if service_id != "workflow_notify"),
+        )
+        with patch.dict("os.environ", {"CELERY_AUTO_HEAL_SERVICES": "default"}):
+            self.assertEqual(celery_monitor._watchdog_services(), list(celery_monitor.DEFAULT_WATCHDOG_SERVICES))
+
     def test_default_schedulers_autostart_core_sync_retention_and_daily_dashboards(self):
         self.assertEqual(
             bootstrap.DEFAULT_SCHEDULERS,

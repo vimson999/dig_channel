@@ -1,3 +1,4 @@
+import os
 import sys
 import tempfile
 import threading
@@ -460,7 +461,7 @@ class CeleryMonitorWatchdogTest(unittest.TestCase):
             celery_monitor.BUSINESS_TASK_FEATURES["report_script_material_workflow"],
             ("report_script_material_workflow",),
         )
-        self.assertIn("report_script_material_workflow", celery_monitor.DEFAULT_WATCHDOG_SERVICES)
+        self.assertNotIn("report_script_material_workflow", celery_monitor.DEFAULT_WATCHDOG_SERVICES)
 
     def test_stick_figure_video_is_managed_by_render_service(self):
         service = celery_monitor.SERVICES["render"]
@@ -621,7 +622,10 @@ class CeleryMonitorWatchdogTest(unittest.TestCase):
                 "run_script": "scripts/dev/run-celery.sh",
             }
         }
-        with app.test_request_context(json={}), patch.object(
+        with app.test_request_context(json={}), patch.dict(
+            os.environ,
+            {"BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES": "worker-a"},
+        ), patch.object(
             celery_monitor,
             "SERVICES",
             services,
@@ -658,6 +662,31 @@ class CeleryMonitorWatchdogTest(unittest.TestCase):
         self.assertEqual(summary["celery_started"], 1)
         self.assertEqual(summary["celery_online"], 1)
         self.assertEqual(summary["celery_skipped"], 0)
+
+    def test_restart_all_keeps_dormant_workers_off_by_default(self):
+        app = Flask(__name__)
+        with app.test_request_context(json={}), patch.dict(
+            os.environ,
+            {"BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES": "default"},
+        ), patch.object(
+            celery_monitor, "_restart_all_stop_guards", return_value={},
+        ), patch.object(celery_monitor, "_stop_watchdog", return_value={}), patch.object(
+            celery_monitor, "_start_watchdog", return_value={"started": True},
+        ), patch.object(
+            celery_monitor, "_watchdog_status_payload", return_value={"running": True},
+        ), patch.object(celery_monitor, "_load_paused_services", return_value={}), patch.object(
+            celery_monitor, "_stop_service", return_value={},
+        ) as stop_service, patch.object(
+            celery_monitor, "_start_service", return_value={"started": True},
+        ) as start_service, patch.object(
+            celery_monitor, "SCHEDULERS", {},
+        ), patch.object(celery_monitor.time, "sleep"):
+            response = celery_monitor.restart_all()
+
+        self.assertTrue(response.get_json()["success"])
+        self.assertEqual(stop_service.call_count, 7)
+        self.assertEqual(start_service.call_count, 7)
+        self.assertEqual(response.get_json()["data"]["summary"]["celery_total"], 7)
 
     def test_stop_guard_retries_transient_db_error_after_releasing_session(self):
         from models import db

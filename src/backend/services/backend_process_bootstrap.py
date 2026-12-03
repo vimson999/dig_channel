@@ -104,7 +104,7 @@ def run_backend_process_bootstrap(app=None):
 
     config = {
         "mode": mode,
-        "celery_services": os.environ.get("BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES") or "all",
+        "celery_services": os.environ.get("BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES") or "default",
         "schedulers": os.environ.get("BACKEND_PROCESS_BOOTSTRAP_SCHEDULERS") or ",".join(DEFAULT_SCHEDULERS),
         "watchdog": _truthy_env("BACKEND_PROCESS_BOOTSTRAP_WATCHDOG", True),
     }
@@ -150,6 +150,7 @@ def _run_with_app_context(app):
 
 def _bootstrap_celery_services(app, mode):
     from apis.v1.celery_monitor import (
+        DEFAULT_MANAGED_CELERY_SERVICES,
         SERVICES,
         _is_service_paused,
         _service_status,
@@ -159,7 +160,7 @@ def _bootstrap_celery_services(app, mode):
 
     service_ids = _selected_ids(
         os.environ.get("BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES"),
-        default=list(SERVICES.keys()),
+        default=DEFAULT_MANAGED_CELERY_SERVICES,
         allowed=SERVICES.keys(),
     )
     results = []
@@ -277,6 +278,8 @@ def _selected_ids(raw, *, default, allowed):
         return []
     if raw.lower() == "all":
         return [item for item in allowed if item in allowed_set]
+    if raw.lower() == "default":
+        return [item for item in default if item in allowed_set]
 
     selected = []
     for item in raw.split(","):

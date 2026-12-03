@@ -355,7 +355,7 @@ if __name__ == '__main__':
     os.environ.setdefault("ZSXQ_SYNC_DB_RETRY_DELAY_SECONDS", "60")
     os.environ.setdefault("BACKEND_PROCESS_BOOTSTRAP_ENABLED", "1")
     os.environ.setdefault("BACKEND_PROCESS_BOOTSTRAP_MODE", "ensure")
-    os.environ.setdefault("BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES", "all")
+    os.environ.setdefault("BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES", "default")
     os.environ.setdefault(
         "BACKEND_PROCESS_BOOTSTRAP_SCHEDULERS",
         "zsxq_auto,content_retention,bilibili_charging,bilibili_intelligence_sync,youtube_channel_sync,youtube_video_sync",
@@ -363,7 +363,7 @@ if __name__ == '__main__':
     os.environ.setdefault("BACKEND_PROCESS_BOOTSTRAP_WATCHDOG", "1")
     os.environ.setdefault(
         "CELERY_AUTO_HEAL_SERVICES",
-        os.environ.get("BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES", "all"),
+        os.environ.get("BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES", "default"),
     )
     os.environ.setdefault("CELERY_AUTO_HEAL_REQUEUE_STALE_TASKS", "1")
     
