@@ -10,6 +10,14 @@ Full local restart:
 - `./scripts/dev/stop-backend.sh` 只停止本地 Flask 后端，默认端口 `5001`
 - `./scripts/dev/stop-all-background-jobs.sh` 只停止 Celery worker、Watchdog 和计划任务，不停止 Flask 后端
 
+Redis local / cloud switchable mode (per-machine, PostgreSQL untouched):
+
+- `./scripts/dev/switch-redis-mode.sh status` 查看当前 Redis 模式（`local` / `cloud`）、双端 `PING` 延迟、脱敏 URL 与当前 Broker 业务队列及 `pidbox` 残留统计
+- `./scripts/dev/switch-redis-mode.sh local --restart` 将 5 项 Redis 配置切至本机 `127.0.0.1:6379` 并重启整栈（保持各机器专属三库组：MacBook Pro `7/8/9`、Mac mini `4/5/6`，避开 `local_snapshot_cache` 占用的本地 `db0`）；若 `.env` 配了 `REDIS_CLOUD_LAUNCHD_LABEL`，重启后自动停用多余的 `:16379` Redis 隧道（绝不动 `:15432` PostgreSQL 隧道）
+- `./scripts/dev/switch-redis-mode.sh cloud --restart` 自动确保远端 Redis 隧道连通并切回云端 Redis 重启整栈；首次从云端切本地会自动把当前云端地址保存到 `.env` 的 `REDIS_CLOUD_BASE_URL`
+- 切前若旧 Broker 仍有非空业务队列会默认拦截，确认无在途任务或历史废弃任务后可加 `--force`；完整契约与 Mac mini 切换步骤见 [`../../docs/operations/REDIS_DB_ALLOCATION.md`](../../docs/operations/REDIS_DB_ALLOCATION.md)
+- 所有 `scripts/dev/run-celery*.sh` 必须保留 `--without-heartbeat`，避免云端模式下 `O(N^2)` 心跳风暴打满公网出口
+
 Host reboot recovery:
 
 - `./scripts/dev/check-boot-runtime-dependencies.py` 在主机启动后验证 Tailscale 已登录且在线、私网服务走 `utun*` 而不是 `198.18.0.1` 代理 TUN，并以认证后的 PostgreSQL `SELECT 1` 与 Redis `PING` 验证协议级 readiness；任一条件失败即返回 3，且不输出凭据

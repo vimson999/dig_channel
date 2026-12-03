@@ -21,4 +21,4 @@ export DATABASE_TYPE=${DATABASE_TYPE:-postgresql}
 # Do not set a shell default here, otherwise python-dotenv cannot override it.
 
 cd "$PROJECT_ROOT/src/backend"
-celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P threads -Q report_video --hostname=report_video@%h --without-gossip --without-mingle
+celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P threads -Q report_video --hostname=report_video@%h --without-gossip --without-mingle --without-heartbeat

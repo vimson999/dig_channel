@@ -6,6 +6,8 @@
 
 复发根因登记表：[`recurrence-registry.json`](recurrence-registry.json)。正式回顾归档在 [`reviews/`](reviews/)。
 
+2026-12-03 根治带宽打满与可切换 Redis：[Celery 心跳与 pidbox 死绑打满腾讯云出站带宽及可切换本地/云端 Redis 治理](2026-12-03-celery-heartbeat-pidbox-egress-saturation-and-switchable-redis.md)。切 SSH 隧道后 3 小时再次出现 12–43.9s/500，依次定位出单隧道拥塞、15 个 worker 缺少 `--without-heartbeat` 的 $O(N^2)$ 心跳放大（`0.8 Mbps`）、DB 8 `_kombu.binding.reply.celery.pidbox` 1,521 条死绑雪崩（每分钟 45 次 `SMEMBERS` 狂灌 `6.84 MB` 打死 1.1 Mbps 出口）以及 `stop-all-background-jobs.sh` 漏杀 `venv-3.11/bin/celery`。已开启云端 BBR、拆分 PG/Redis 双隧道、全部 19 个 worker 脚本加 `--without-heartbeat`、清理 DB 8 死绑、修复停机脚本，并落地可按机器切换的 [`../../scripts/dev/switch-redis-mode.sh`](../../scripts/dev/switch-redis-mode.sh)（6 项单测通过，MacBook Pro `DB7-9` 已切至本地 Redis，`PING 0.20 ms`，15/15 worker `inspect 162.6 ms`，云端 DB7-9 零残留）并备案至 [`../operations/REDIS_DB_ALLOCATION.md`](../operations/REDIS_DB_ALLOCATION.md)。
+
 2026-12-02 切换常驻 SSH 隧道：[Tailscale 41641 源端口多线 NAT 粘滞触发绕美中继与常驻 SSH 隧道切换](2026-12-02-tailscale-41641-nat-pinning-ssh-tunnel-cutover.md)。11-29 与 12-02 再次因 Tailscale 退回海外 `DERP(lax/den)` 触发 PgBouncer 大量 `connect_timeout`、连接池耗空与全站 30–130s/5xx；放行云安全组 `UDP:41641` 并抓包对照确认非 41641 源端口 13/13 直达而 MacBook 固定 41641 源端口 0/18 到达（多线 NAT 粘滞/冲突）。已部署开机自启断线重连 LaunchAgent SSH 隧道（模板见 [`../operations/com.dig-ytb.tencent-ssh-tunnel.plist.example`](../operations/com.dig-ytb.tencent-ssh-tunnel.plist.example)）并安全重启整栈，实测 PG 最低 27.7ms、Redis 27.8–32.3ms、核心 API 从 35–63s 5xx 恢复至 0.46–1.0s 200；状态 `RUNTIME_REPLACED/OBSERVING`，待 24 小时自然高峰窗观察。
 
 2026-11-30 现场排查：[Tailscale 协调连接修复与数据链路抖动](2026-11-30-tailscale-control-proxy-and-data-path-jitter.md)。修复 macOS Tailscale `UseSystemProxy` 协调服务连通性，新增只读网络健康诊断脚本并完成临时 SSH 备路初验，保留观察。

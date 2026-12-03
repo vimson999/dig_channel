@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <!-- Dedicated PostgreSQL-only SSH tunnel (never mix Redis traffic into this TCP flow). -->
     <key>Label</key>
     <string>com.dig-ytb.tencent-ssh-tunnel</string>
     <key>ProgramArguments</key>
@@ -28,8 +29,6 @@
         <string>ConnectTimeout=10</string>
         <string>-L</string>
         <string>127.0.0.1:15432:127.0.0.1:5432</string>
-        <string>-L</string>
-        <string>127.0.0.1:16379:127.0.0.1:6379</string>
         <string>REQUIRED_SSH_USER@REQUIRED_SERVER_IP</string>
     </array>
     <key>RunAtLoad</key>

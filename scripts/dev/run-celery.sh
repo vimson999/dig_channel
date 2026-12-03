@@ -24,4 +24,4 @@ export WORKFLOW_WORKER_READY_QUEUES=render
 # Do not set a shell default here, otherwise python-dotenv cannot override it.
 
 cd "$PROJECT_ROOT/src/backend"
-celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P threads -Q render --hostname=render@%h --without-gossip --without-mingle
+celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P threads -Q render --hostname=render@%h --without-gossip --without-mingle --without-heartbeat

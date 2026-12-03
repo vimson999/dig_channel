@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Optional Redis-only SSH tunnel for cloud Redis mode.
+         Isolated from PostgreSQL (:15432) so Redis traffic can never starve PG cwnd.
+         Managed automatically by scripts/dev/switch-redis-mode.sh when
+         REDIS_CLOUD_LAUNCHD_LABEL=com.dig-ytb.tencent-redis-ssh-tunnel is set in .env. -->
+    <key>Label</key>
+    <string>com.dig-ytb.tencent-redis-ssh-tunnel</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/ssh</string>
+        <string>-N</string>
+        <string>-i</string>
+        <string>/Users/REQUIRED_USER/.ssh/dig_ytb_tencent_key</string>
+        <string>-o</string>
+        <string>IdentitiesOnly=yes</string>
+        <string>-o</string>
+        <string>BatchMode=yes</string>
+        <string>-o</string>
+        <string>StrictHostKeyChecking=accept-new</string>
+        <string>-o</string>
+        <string>ExitOnForwardFailure=yes</string>
+        <string>-o</string>
+        <string>ServerAliveInterval=15</string>
+        <string>-o</string>
+        <string>ServerAliveCountMax=3</string>
+        <string>-o</string>
+        <string>TCPKeepAlive=yes</string>
+        <string>-o</string>
+        <string>ConnectTimeout=10</string>
+        <string>-L</string>
+        <string>127.0.0.1:16379:127.0.0.1:6379</string>
+        <string>REQUIRED_SSH_USER@REQUIRED_SERVER_IP</string>
+    </array>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>3</integer>
+    <key>StandardOutPath</key>
+    <string>/ABSOLUTE/PATH/TO/dig_ytb_channel/logs/ssh_tunnel_redis.log</string>
+    <key>StandardErrorPath</key>
+    <string>/ABSOLUTE/PATH/TO/dig_ytb_channel/logs/ssh_tunnel_redis.log</string>
+</dict>
+</plist>

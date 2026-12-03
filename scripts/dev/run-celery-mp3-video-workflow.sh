@@ -20,4 +20,4 @@ export DATABASE_TYPE=${DATABASE_TYPE:-postgresql}
 # 该 worker 会控制 Gemini 浏览器，必须串行执行，避免同一 Chrome profile 并发冲突。
 
 cd "$PROJECT_ROOT/src/backend"
-celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P solo -Q mp3_video_workflow --hostname=mp3_video_workflow@%h --without-gossip --without-mingle
+celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P solo -Q mp3_video_workflow --hostname=mp3_video_workflow@%h --without-gossip --without-mingle --without-heartbeat

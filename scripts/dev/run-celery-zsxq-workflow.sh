@@ -19,4 +19,4 @@ export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES
 export DATABASE_TYPE=${DATABASE_TYPE:-postgresql}
 
 cd "$PROJECT_ROOT/src/backend"
-celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P threads -Q zsxq_workflow --hostname=zsxq_workflow@%h --without-gossip --without-mingle
+celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P threads -Q zsxq_workflow --hostname=zsxq_workflow@%h --without-gossip --without-mingle --without-heartbeat

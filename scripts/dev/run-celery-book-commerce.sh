@@ -10,4 +10,4 @@ fi
 export PYTHONPATH="$PROJECT_ROOT/src/backend"
 export DB_PROCESS_ROLE=worker
 cd "$PROJECT_ROOT/src/backend"
-exec "$PROJECT_ROOT/venv/bin/celery" -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P threads -Q book_commerce --hostname=book_commerce@%h --without-gossip --without-mingle
+exec "$PROJECT_ROOT/venv/bin/celery" -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P threads -Q book_commerce --hostname=book_commerce@%h --without-gossip --without-mingle --without-heartbeat

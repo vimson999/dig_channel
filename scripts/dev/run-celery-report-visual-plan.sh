@@ -62,4 +62,5 @@ celery -A celery_config.celery_app worker \
     -Q "$QUEUE_NAME" \
     --hostname="$CELERY_HOSTNAME" \
     --without-gossip \
-    --without-mingle
+    --without-mingle \
+    --without-heartbeat
