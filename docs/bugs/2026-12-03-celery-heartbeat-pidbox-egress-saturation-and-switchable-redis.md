@@ -62,7 +62,8 @@
 2. **代码与脚本改动**：
    - 全部 19 个 `scripts/dev/run-celery*.sh` 添加 `--without-heartbeat`。
    - 新增 `scripts/dev/switch_redis_mode.py`、`scripts/dev/switch-redis-mode.sh` 及 6 项单测 `tests/unit/test_switch_redis_mode.py`。
-   - 修复 `scripts/dev/stop-all-background-jobs.sh`（`ps -ww` + `/venv[^/ ]*/bin/celery`）。
+   - 修复 `scripts/dev/stop-all-background-jobs.sh`、`scripts/dev/stop-celery.sh`、`scripts/dev/stop-celery-report-audio-workflow.sh`、`scripts/dev/stop-celery-doubao-browser-tts.sh`（统一使用 `ps -ww` + `/venv[^/ ]*/bin/celery`）。
+   - 修复 `scripts/dev/check-boot-runtime-dependencies.py`（`_is_private_ip` 排除回环地址，仅在存在非回环私网端点时校验 Tailscale 与 `utun*`，兼容本地 Redis + SSH 隧道及混合模式，补齐 `tests/unit/test_boot_runtime_guard.py` 8 项单测与现场 `EXIT=0` 验收）。
 3. **本机 MacBook Pro 切换至 `local` Redis**：
    - `.env` 配置 `REDIS_CLOUD_LAUNCHD_LABEL=com.dig-ytb.tencent-redis-ssh-tunnel`，执行 `./scripts/dev/switch-redis-mode.sh local --force --restart`（先核实旧 DB 8 唯一排队项 `report_pdf_gemini=1` 为 `2026-09-12` 历史 `failed` 任务 `b4747af7...`）。
    - 自动停止多余 `:16379` Redis 隧道并将该 plist 的 `RunAtLoad` 改为 `false`；PostgreSQL `:15432` 隧道与 PgBouncer `:6432` 保持常驻。

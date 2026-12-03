@@ -5,14 +5,13 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-CELERY_BIN="$PROJECT_ROOT/venv/bin/celery"
 
 echo "🔍 正在查找残留的 Celery 进程..."
 
-# Only match the real project Celery executable. Script names and controller
-# shells may also contain the word "celery" and must never be terminated.
-PIDS="$(ps -axo pid=,command= | awk -v celery="$CELERY_BIN" '
-  index($0, celery) && $0 ~ / worker( |$)/ { print $1 }
+# Only match real project Celery executables across venv / venv-* directories.
+# Script names and controller shells may also contain "celery" and must never be terminated.
+PIDS="$(ps -ww -axo pid=,command= | awk -v project="$PROJECT_ROOT" '
+  index($0, project "/") && $0 ~ /\/venv[^\/ ]*\/bin\/celery/ && $0 ~ / worker( |$)/ { print $1 }
 ')"
 
 if [ -z "$PIDS" ]; then
@@ -26,7 +25,7 @@ fi
 
 # 检查是否有残留的 python 进程在执行 publisher 任务（可选）
 echo "🔍 检查是否有残留的任务子进程..."
-STRAY_PIDS="$(ps -axo pid=,command= | awk -v project="$PROJECT_ROOT" '
+STRAY_PIDS="$(ps -ww -axo pid=,command= | awk -v project="$PROJECT_ROOT" '
   index($0, project "/src/backend/tasks/publisher.py") && $0 ~ /Python|python/ { print $1 }
 ')"
 if [ -n "$STRAY_PIDS" ]; then

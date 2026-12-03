@@ -100,4 +100,4 @@
 ## 后续事项
 
 - 观察完整 24 小时自然业务窗口（覆盖次日 `08:00~19:00` 多线高峰时段），在 `logs/pgbouncer.log`、`logs/slow_query.log`、`logs/ssh_tunnel.log` 中确认 `connect_timeout / query_timeout / query_wait_timeout` 及 5xx 归零后，再评估将本记录从 `OBSERVING` 推进验收。
-- 注意 `scripts/dev/check-boot-runtime-dependencies.py` 当前硬编码校验私网主机路由走 `utun*`；日常使用 `scripts/dev/restart-dev-stack.sh` 不受影响，若后续要启用开机整栈自启脚本 `scripts/dev/start-dev-stack-after-boot.sh`，需同步扩展该门禁以兼容 `127.0.0.1:15432/16379` 本地 SSH 隧道模式。
+- （已于 2026-12-03 闭环）`scripts/dev/check-boot-runtime-dependencies.py` 已扩展兼容 `127.0.0.1:15432/6379` 本地 SSH 隧道与本地 Redis 模式（见 `tests/unit/test_boot_runtime_guard.py`），仅在配置非回环私网端点时校验 Tailscale 与 `utun*`。

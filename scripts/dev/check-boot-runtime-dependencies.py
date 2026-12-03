@@ -72,7 +72,19 @@ def _runtime_endpoints(environ):
     return endpoints
 
 
+def _is_loopback_host(host):
+    text = str(host or "").strip().lower()
+    if text == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        return False
+
+
 def _is_private_ip(host):
+    if _is_loopback_host(host):
+        return False
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
@@ -119,16 +131,23 @@ def probe_runtime_url(label, raw_url, timeout):
 def check_dependencies(*, environ=None, timeout=3.0):
     environ = os.environ if environ is None else environ
     errors = []
-    try:
-        status = json.loads(_run(["tailscale", "status", "--json"], timeout))
-        errors.extend(validate_tailscale_status(status))
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
-        errors.append(f"Tailscale status unavailable: {type(exc).__name__}")
 
     endpoints = _runtime_endpoints(environ)
     if not endpoints:
         errors.append("no private PostgreSQL or Redis runtime endpoints configured")
         return errors
+
+    private_hosts = []
+    for _label, _raw_url, host, _port in endpoints:
+        if _is_private_ip(host) and host not in private_hosts:
+            private_hosts.append(host)
+
+    if private_hosts:
+        try:
+            status = json.loads(_run(["tailscale", "status", "--json"], timeout))
+            errors.extend(validate_tailscale_status(status))
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+            errors.append(f"Tailscale status unavailable: {type(exc).__name__}")
 
     routed_hosts = set()
     for label, raw_url, host, port in endpoints:
