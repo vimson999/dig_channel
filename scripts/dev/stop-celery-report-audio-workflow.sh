@@ -5,8 +5,8 @@
 echo "🔍 正在查找 report_audio_workflow Celery Worker..."
 
 find_worker_pids() {
-    ps -axo pid=,command= | awk '
-        /\/venv\/bin\/celery/ && / -Q report_audio_workflow( |$)/ { print $1 }
+    ps -ww -axo pid=,command= | awk '
+        /\/venv[^\/ ]*\/bin\/celery/ && / -Q report_audio_workflow( |$)/ { print $1 }
     '
 }
 

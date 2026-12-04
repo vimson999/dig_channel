@@ -62,6 +62,7 @@ class Mp3VideoWorkflowPage {
             submitBtn: document.getElementById('submit-btn'),
             loadHistoryBtn: document.getElementById('load-history-btn'),
             refreshJobsBtn: document.getElementById('refresh-jobs-btn'),
+            exportMp3ListBtn: document.getElementById('export-mp3-list-btn'),
             pollDelay: document.getElementById('poll-delay'),
             summaryText: document.getElementById('summary-text'),
             jobNameSearch: document.getElementById('job-name-search'),
@@ -234,6 +235,7 @@ class Mp3VideoWorkflowPage {
         this.els.submitBtn.addEventListener('click', () => this.submit());
         this.els.loadHistoryBtn.addEventListener('click', () => this.loadHistory({ page: 1, force: true }));
         this.els.refreshJobsBtn.addEventListener('click', () => this.refreshJobs());
+        this.els.exportMp3ListBtn?.addEventListener('click', () => this.exportRecentMp3List());
         this.els.pollDelay.addEventListener('change', () => this.resetPollTimer());
         this.els.jobStatusFilter?.addEventListener('change', () => this.handleJobStatusFilterChange());
         this.els.jobDateFilter?.addEventListener('change', () => this.handleJobDateFilterChange());
@@ -738,6 +740,28 @@ class Mp3VideoWorkflowPage {
         } finally {
             this.els.submitBtn.disabled = false;
             this.els.submitBtn.innerHTML = '<i class="fas fa-paper-plane mr-1.5"></i>投递编排';
+        }
+    }
+
+    async exportRecentMp3List() {
+        const button = this.els.exportMp3ListBtn;
+        button.disabled = true;
+        try {
+            const result = await this.request('/api/mp3-video-workflows/jobs/mp3-list-export', { timeoutMs: 30000 });
+            const blob = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `mp3-workflow-list-${this.todayInShanghai()}.json`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            this.setNotice(`已导出近三天的 ${result.count} 条 MP3 编排记录。`, 'success');
+        } catch (error) {
+            this.setNotice(`导出失败：${error.message}`, 'error');
+        } finally {
+            button.disabled = false;
         }
     }
 

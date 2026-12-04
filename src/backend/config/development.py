@@ -48,6 +48,13 @@ class DevelopmentConfig(BaseConfig):
     
     # 开发环境下的特殊设置
     TESTING = False
+
+    # 本地限流默认走本机 Redis，避免每次 HTTP 请求跨 Tailscale 连远程 Redis 导致 400-800ms 延迟
+    RATELIMIT_STORAGE_URL = (
+        os.environ.get('LOCAL_RATELIMIT_REDIS_URL')
+        or 'redis://127.0.0.1:6379/0'
+    )
+    RATELIMIT_STORAGE_URI = RATELIMIT_STORAGE_URL
     
     # 调试工具栏
     DEBUG_TB_ENABLED = True

@@ -2,25 +2,78 @@
 import hashlib
 import json
 import logging
+import time
 from datetime import date, datetime, timedelta
 from functools import wraps
+from threading import Lock, Thread
 from uuid import UUID
 
 from flask import Blueprint, current_app, jsonify, request
-from sqlalchemy import BigInteger, and_, or_
+from sqlalchemy import BigInteger, and_, literal, or_
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 
 from models import db
 from models.book_commerce import (Account, AccountCategory, AccountListing, AnalysisRun, Book,
-                                  CandidateDecision, DailyMetric, IngestBatch, Listing, Observation,
-                                  Recommendation, State, TrackCategory, Video, VideoListingLink)
+                                  CandidateDecision, DailyMetric, IngestBatch, Listing, MarketplaceBatch,
+                                  MarketplaceItem, Observation, Recommendation, State, TrackCategory,
+                                  Video, VideoListingLink)
 from services.book_commerce.analysis import CALCULATION_VERSION, RUN_LEASE_SECONDS
 from services.book_commerce.ingest import ImportConflict, _url, import_batch, preview_batch
+from services.book_commerce.marketplace import (apply_marketplace_tags, get_marketplace_filters,
+                                                import_marketplace_json, list_marketplace_batches,
+                                                query_marketplace_items, update_marketplace_item)
 from utils.auth_utils import require_admin, require_login
 
 
 bp = Blueprint('book_commerce', __name__, url_prefix='/api/v1/book-commerce')
 logger = logging.getLogger(__name__)
+_AVAILABILITY_CACHE = {'expires_at': 0.0, 'scope': None, 'data': None, 'refreshing': False}
+_AVAILABILITY_LOCK = Lock()
+
+
+def _probe_book_commerce_availability():
+    ready = db.session.get(State, 1) is not None
+    if ready:
+        for model in (TrackCategory, AccountCategory, MarketplaceBatch, MarketplaceItem):
+            db.session.query(model).limit(1).all()
+    return {'enabled': True, 'ready': ready}
+
+
+def warm_book_commerce_availability():
+    if not bool(current_app.config.get('ENABLE_BOOK_COMMERCE', False)) or current_app.config.get('TESTING'):
+        return
+    scope = (str(current_app.config.get('SQLALCHEMY_DATABASE_URI') or ''), True)
+    try:
+        payload = _probe_book_commerce_availability()
+    except (OperationalError, ProgrammingError):
+        db.session.rollback()
+        return
+    with _AVAILABILITY_LOCK:
+        _AVAILABILITY_CACHE['scope'] = scope
+        _AVAILABILITY_CACHE['data'] = payload
+        _AVAILABILITY_CACHE['expires_at'] = time.time() + (300.0 if payload['ready'] else 15.0)
+
+
+def _schedule_availability_refresh(app, scope):
+    with _AVAILABILITY_LOCK:
+        if _AVAILABILITY_CACHE.get('refreshing'):
+            return
+        _AVAILABILITY_CACHE['refreshing'] = True
+
+    def _runner():
+        try:
+            with app.app_context():
+                try:
+                    warm_book_commerce_availability()
+                finally:
+                    from services.runtime_guard import release_db_session_quietly
+
+                    release_db_session_quietly()
+        finally:
+            with _AVAILABILITY_LOCK:
+                _AVAILABILITY_CACHE['refreshing'] = False
+
+    Thread(target=_runner, name='book-commerce-availability-refresh', daemon=True).start()
 
 
 @bp.before_request
@@ -35,15 +88,28 @@ def availability(_user):
     enabled = bool(current_app.config.get('ENABLE_BOOK_COMMERCE', False))
     if not enabled:
         return jsonify(success=True, data={'enabled': False, 'ready': False})
+    testing = bool(current_app.config.get('TESTING'))
+    scope = (str(current_app.config.get('SQLALCHEMY_DATABASE_URI') or ''), enabled)
+    now = time.time()
+    if not testing:
+        with _AVAILABILITY_LOCK:
+            cached_data = _AVAILABILITY_CACHE['data'] if _AVAILABILITY_CACHE['scope'] == scope else None
+            expires_at = _AVAILABILITY_CACHE['expires_at']
+        if cached_data is not None:
+            if expires_at <= now:
+                _schedule_availability_refresh(current_app._get_current_object(), scope)
+            return jsonify(success=True, data=dict(cached_data))
     try:
-        ready = db.session.get(State, 1) is not None
-        if ready:
-            for model in (TrackCategory, AccountCategory):
-                db.session.query(model).limit(1).all()
+        payload = _probe_book_commerce_availability()
     except (OperationalError, ProgrammingError):
         db.session.rollback()
-        ready = False
-    return jsonify(success=True, data={'enabled': True, 'ready': ready})
+        payload = {'enabled': True, 'ready': False}
+    if not testing:
+        with _AVAILABILITY_LOCK:
+            _AVAILABILITY_CACHE['scope'] = scope
+            _AVAILABILITY_CACHE['data'] = payload
+            _AVAILABILITY_CACHE['expires_at'] = now + (300.0 if payload['ready'] else 15.0)
+    return jsonify(success=True, data=payload)
 
 
 def guard(func):
@@ -71,13 +137,14 @@ def guard(func):
     return wrapped
 
 
-def _upload():
+def _upload(max_mb=5):
     file = request.files.get('file')
     if file is None:
         raise ValueError('请选择数据文件')
-    raw = file.stream.read(5 * 1024 * 1024 + 1)
-    if len(raw) > 5 * 1024 * 1024:
-        raise ValueError('文件超过5 MiB')
+    limit = max_mb * 1024 * 1024
+    raw = file.stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f'文件超过{max_mb} MiB')
     try:
         value = json.loads(raw.decode('utf-8-sig'))
     except (ValueError, UnicodeError, RecursionError):
@@ -234,6 +301,8 @@ def list_resource(_user, resource):
         return jsonify(success=False, code='not_found', message='不存在'), 404
     query = db.session.query(model)
     category_ids = _category_filter()
+    if resource == 'accounts' and request.args.get('account_id'):
+        query = query.filter(Account.id == request.args['account_id'])
     if resource == 'accounts' and category_ids:
         query = query.filter(Account.id.in_(_category_accounts(category_ids)))
     if resource == 'videos' and request.args.get('account_id'):
@@ -275,6 +344,207 @@ def detail(_user, resource, identifier):
     return jsonify(success=True, data=_serialize(row))
 
 
+@bp.get('/accounts/<identifier>/products')
+@require_login
+@guard
+def account_products(_user, identifier):
+    account = db.session.get(Account, identifier)
+    if account is None:
+        return jsonify(success=False, code='not_found', message='账号不存在'), 404
+
+    requested_date = request.args.get('date', '').strip()
+    try:
+        selected_date = date.fromisoformat(requested_date) if requested_date else None
+    except ValueError:
+        raise ValueError('业务日期无效') from None
+    term = request.args.get('q', '').strip()
+    if len(term) > 100:
+        raise ValueError('搜索词过长')
+
+    ranked = (db.session.query(
+        Observation.id.label('observation_id'),
+        db.func.row_number().over(
+            partition_by=Observation.account_listing_id,
+            order_by=(Observation.business_date.desc(), Observation.observed_at.desc(), Observation.id.desc())
+        ).label('position')
+    ).filter(Observation.kind == 'showcase', Observation.account_id == account.id))
+    if selected_date:
+        ranked = ranked.filter(Observation.business_date <= selected_date)
+    ranked = ranked.subquery()
+    latest = (db.session.query(
+        Observation.account_listing_id.label('account_listing_id'),
+        Observation.business_date.label('record_date'),
+        Observation.observed_at.label('observed_at'),
+        Observation.metric_scope.label('metric_scope'),
+        Observation.values.label('metric_values'),
+        Observation.quality.label('metric_quality')
+    ).join(ranked, ranked.c.observation_id == Observation.id)
+      .filter(ranked.c.position == 1).subquery())
+
+    _, run = _run()
+    if selected_date is None:
+        selected_date = (db.session.query(db.func.max(Observation.business_date))
+                         .filter(Observation.kind == 'showcase', Observation.account_id == account.id).scalar())
+    metrics = None
+    if run and selected_date and run.start_date <= selected_date <= run.end_date:
+        metrics = (db.session.query(
+            DailyMetric.account_listing_id.label('account_listing_id'),
+            DailyMetric.sales_delta.label('sales_delta'),
+            DailyMetric.quality.label('delta_quality')
+        ).filter(DailyMetric.generation_id == run.id, DailyMetric.kind == 'showcase',
+                 DailyMetric.business_date == selected_date, DailyMetric.selected_series.is_(True)).subquery())
+
+    query = (db.session.query(AccountListing, Listing, Book,
+              latest.c.record_date, latest.c.observed_at, latest.c.metric_scope,
+              latest.c.metric_values, latest.c.metric_quality)
+             .join(Listing, Listing.id == AccountListing.listing_id)
+             .outerjoin(Book, Book.id == Listing.book_id)
+             .outerjoin(latest, latest.c.account_listing_id == AccountListing.id)
+             .filter(AccountListing.account_id == account.id))
+    if metrics is not None:
+        query = query.add_columns(metrics.c.sales_delta, metrics.c.delta_quality).outerjoin(
+            metrics, metrics.c.account_listing_id == AccountListing.id)
+    else:
+        query = query.add_columns(literal(None), literal(None))
+    if term:
+        escaped = term.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        pattern = f'%{escaped}%'
+        query = query.filter(or_(Listing.title.ilike(pattern, escape='\\'), Book.title.ilike(pattern, escape='\\')))
+
+    rows, total, page, size = _page(query.order_by(Listing.title, AccountListing.id))
+    items = []
+    for account_listing, listing, book, record_date, observed_at, metric_scope, values, quality, sales_delta, delta_quality in rows:
+        values = values or {}
+        quality = quality or {}
+        delta_quality = delta_quality or {}
+        items.append({
+            'account_listing_id': account_listing.id,
+            'listing_id': listing.id,
+            'book_title': book.title if book else None,
+            'listing_title': listing.title,
+            'author': book.author if book else None,
+            'publisher': book.publisher if book else None,
+            'shop_name': listing.shop_name,
+            'status': account_listing.status,
+            'record_date': record_date.isoformat() if record_date else None,
+            'observed_at': observed_at.isoformat() + 'Z' if observed_at else None,
+            'metric_scope': metric_scope,
+            'cumulative_sales': values.get('cumulative_sales'),
+            'sales_quality': quality.get('cumulative_sales'),
+            'sales_delta': str(sales_delta) if sales_delta is not None else None,
+            'sales_delta_reason': delta_quality.get('cumulative_sales'),
+        })
+    return jsonify(success=True, data={
+        'account_id': account.id,
+        'account_name': account.name,
+        'business_date': selected_date.isoformat() if selected_date else None,
+        'analysis_available': bool(run),
+        'analysis_covers_date': bool(run and selected_date and run.start_date <= selected_date <= run.end_date),
+        'items': items,
+        'total': total,
+        'page': page,
+        'page_size': size,
+    })
+
+
+@bp.get('/accounts/<identifier>/videos')
+@require_login
+@guard
+def account_videos(_user, identifier):
+    account = db.session.get(Account, identifier)
+    if account is None:
+        return jsonify(success=False, code='not_found', message='账号不存在'), 404
+
+    requested_date = request.args.get('date', '').strip()
+    try:
+        selected_date = date.fromisoformat(requested_date) if requested_date else None
+    except ValueError:
+        raise ValueError('业务日期无效') from None
+    term = request.args.get('q', '').strip()
+    if len(term) > 100:
+        raise ValueError('搜索词过长')
+
+    ranked = (db.session.query(
+        Observation.id.label('observation_id'),
+        db.func.row_number().over(
+            partition_by=Observation.video_id,
+            order_by=(Observation.business_date.desc(), Observation.observed_at.desc(), Observation.id.desc())
+        ).label('position')
+    ).filter(Observation.kind == 'video', Observation.account_id == account.id))
+    if selected_date:
+        ranked = ranked.filter(Observation.business_date <= selected_date)
+    ranked = ranked.subquery()
+    latest = (db.session.query(
+        Observation.video_id.label('video_id'),
+        Observation.business_date.label('record_date'),
+        Observation.observed_at.label('observed_at'),
+        Observation.values.label('metric_values'),
+        Observation.quality.label('metric_quality')
+    ).join(ranked, ranked.c.observation_id == Observation.id)
+      .filter(ranked.c.position == 1).subquery())
+
+    _, run = _run()
+    if selected_date is None:
+        selected_date = (db.session.query(db.func.max(Observation.business_date))
+                         .filter(Observation.kind == 'video', Observation.account_id == account.id).scalar())
+    metrics = None
+    if run and selected_date and run.start_date <= selected_date <= run.end_date:
+        metrics = (db.session.query(
+            DailyMetric.video_id.label('video_id'),
+            DailyMetric.shares_delta.label('shares_delta'),
+            DailyMetric.deltas.label('metric_deltas'),
+            DailyMetric.quality.label('delta_quality')
+        ).filter(DailyMetric.generation_id == run.id, DailyMetric.kind == 'video',
+                 DailyMetric.business_date == selected_date, DailyMetric.selected_series.is_(True)).subquery())
+
+    query = (db.session.query(Video, latest.c.record_date, latest.c.observed_at,
+              latest.c.metric_values, latest.c.metric_quality)
+             .outerjoin(latest, latest.c.video_id == Video.id)
+             .filter(Video.account_id == account.id))
+    if metrics is not None:
+        query = query.add_columns(metrics.c.shares_delta, metrics.c.metric_deltas, metrics.c.delta_quality).outerjoin(
+            metrics, metrics.c.video_id == Video.id)
+    else:
+        query = query.add_columns(literal(None), literal(None), literal(None))
+    if term:
+        escaped = term.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        query = query.filter(Video.title.ilike(f'%{escaped}%', escape='\\'))
+
+    rows, total, page, size = _page(query.order_by(Video.published_at.is_(None), Video.published_at.desc(), Video.title, Video.id))
+    items = []
+    for video, record_date, observed_at, values, quality, shares_delta, metric_deltas, delta_quality in rows:
+        values = values or {}
+        quality = quality or {}
+        metric_deltas = metric_deltas or {}
+        delta_quality = delta_quality or {}
+        items.append({
+            'video_id': video.id,
+            'title': video.title,
+            'published_at': video.published_at.isoformat() + 'Z' if video.published_at else None,
+            'record_date': record_date.isoformat() if record_date else None,
+            'observed_at': observed_at.isoformat() + 'Z' if observed_at else None,
+            'likes': values.get('likes'),
+            'shares': values.get('shares'),
+            'comments': values.get('comments'),
+            'likes_delta': str(metric_deltas.get('likes', {}).get('delta')) if metric_deltas.get('likes', {}).get('eligible') else None,
+            'shares_delta': str(shares_delta) if shares_delta is not None else None,
+            'comments_delta': str(metric_deltas.get('comments', {}).get('delta')) if metric_deltas.get('comments', {}).get('eligible') else None,
+            'metric_quality': quality,
+            'delta_quality': delta_quality,
+        })
+    return jsonify(success=True, data={
+        'account_id': account.id,
+        'account_name': account.name,
+        'business_date': selected_date.isoformat() if selected_date else None,
+        'analysis_available': bool(run),
+        'analysis_covers_date': bool(run and selected_date and run.start_date <= selected_date <= run.end_date),
+        'items': items,
+        'total': total,
+        'page': page,
+        'page_size': size,
+    })
+
+
 @bp.get('/batches')
 @require_admin
 @guard
@@ -298,9 +568,11 @@ def batch_detail(_user, identifier):
 def dashboard(_user):
     state, run = _run()
     latest = db.session.query(db.func.max(Observation.business_date)).scalar()
+    marketplace_book_count = db.session.query(MarketplaceItem).filter(MarketplaceItem.is_non_book.is_(False)).count()
     return jsonify(success=True, data={'account_count': db.session.query(Account).count(),
                                       'listing_count': db.session.query(Listing).count(),
                                       'video_count': db.session.query(Video).count(),
+                                      'marketplace_book_count': marketplace_book_count,
                                       'latest_observed_date': latest.isoformat() if latest else None,
                                       **_context(state, run)})
 
@@ -326,7 +598,11 @@ def filters(_user):
     result = [{'id': row.id, 'name': row.name, 'path': row.path, 'parent_id': row.parent_id,
                'depth': row.path.count(' / '), 'account_count': len(accounts_by_category[row.id])}
               for row in categories]
-    return jsonify(success=True, data={'categories': result})
+    accounts = db.session.query(Account.id, Account.name).order_by(Account.name, Account.id).all()
+    return jsonify(success=True, data={
+        'categories': result,
+        'accounts': [{'id': account_id, 'name': name} for account_id, name in accounts],
+    })
 
 
 def enqueue_analysis(run_id):
@@ -472,6 +748,8 @@ def recommendations(user):
         .filter(Recommendation.run_id == run.id, Recommendation.status == 'candidate'))
     if category_ids:
         query = query.filter(Account.id.in_(_category_accounts(category_ids)))
+    if request.args.get('account_id'):
+        query = query.filter(Account.id == request.args['account_id'])
     decision_filter = request.args.get('decision', 'visible')
     if decision_filter == 'visible':
         query = query.filter(or_(CandidateDecision.id.is_(None), CandidateDecision.decision != 'dismissed'))
@@ -539,6 +817,8 @@ def decisions(user):
     category_ids = _category_filter()
     if category_ids:
         query = query.filter(Account.id.in_(_category_accounts(category_ids)))
+    if request.args.get('account_id'):
+        query = query.filter(Account.id == request.args['account_id'])
     selected = request.args.get('decision')
     if selected:
         if selected not in ('pending', 'saved', 'dismissed', 'to_research'):
@@ -623,3 +903,76 @@ def history(_user, resource, identifier):
     query = (db.session.query(Observation).filter(Observation.kind == kind, column == identifier)
              .order_by(Observation.observed_at.desc(), Observation.id))
     return jsonify(success=True, data=_items(query, omit=('raw_evidence', 'content_hash', 'slot_key', 'batch_id')))
+
+
+@bp.post('/marketplace/import')
+@require_admin
+@guard
+def marketplace_import(user):
+    if 'file' in request.files:
+        file = request.files['file']
+        payload = _upload(max_mb=32)
+        filename = getattr(file, 'filename', None)
+        skip_non_books = str(request.form.get('skip_non_books', 'true')).strip().lower() not in ('0', 'false', 'no')
+    else:
+        body = request.get_json(silent=True) or {}
+        payload = body.get('payload') if isinstance(body, dict) and 'payload' in body else body
+        filename = body.get('filename') if isinstance(body, dict) else None
+        skip_non_books = bool(body.get('skip_non_books', True)) if isinstance(body, dict) else True
+    result = import_marketplace_json(
+        db.session,
+        payload,
+        actor_user_id=user.id,
+        filename=filename,
+        skip_non_books=skip_non_books,
+    )
+    return jsonify(success=True, data=result)
+
+
+@bp.get('/marketplace/filters')
+@require_login
+@guard
+def marketplace_filters(_user):
+    return jsonify(success=True, data=get_marketplace_filters(db.session))
+
+
+@bp.get('/marketplace/items')
+@require_login
+@guard
+def marketplace_items(_user):
+    return jsonify(success=True, data=query_marketplace_items(db.session, request.args))
+
+
+@bp.patch('/marketplace/items/<identifier>')
+@require_admin
+@guard
+def marketplace_item_update(_user, identifier):
+    data = request.get_json(silent=True) or {}
+    updated = update_marketplace_item(db.session, identifier, data)
+    if updated is None:
+        return jsonify(success=False, code='not_found', message='选品记录不存在'), 404
+    return jsonify(success=True, data=updated)
+
+
+@bp.post('/marketplace/retag')
+@require_admin
+@guard
+def marketplace_retag(_user):
+    data = request.get_json(silent=True) or {}
+    items = data.get('items') if isinstance(data, dict) else None
+    force_rules = bool(data.get('force_rules', False)) if isinstance(data, dict) else False
+    return jsonify(success=True, data=apply_marketplace_tags(db.session, items, force_rules=force_rules))
+
+
+@bp.get('/marketplace/batches')
+@require_admin
+@guard
+def marketplace_batches(_user):
+    try:
+        page = int(request.args.get('page', 1))
+        size = int(request.args.get('page_size', 20))
+    except ValueError:
+        raise ValueError('分页参数无效') from None
+    if page < 1 or not 1 <= size <= 100:
+        raise ValueError('分页参数无效')
+    return jsonify(success=True, data=list_marketplace_batches(db.session, page=page, page_size=size))

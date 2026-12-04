@@ -317,6 +317,14 @@
                                     </div>
 
                                     <div class="input-group">
+                                        <label class="input-label text-amber-800">封面样式版本</label>
+                                        <select id="v_thumb_style" name="v_thumb_style" class="input-field font-bold text-xs" onchange="drawVerticalCover()">
+                                            <option value="classic_blue" selected>经典版 · 蓝底黄字 (#051C33)</option>
+                                            <option value="dark_aesthetic">深色版 · 极简流光 (#071727)</option>
+                                        </select>
+                                    </div>
+
+                                    <div class="input-group">
                                         <div class="flex justify-between items-end mb-1.5">
                                             <label class="input-label text-amber-800">竖版主标题</label>
                                             <button type="button" onclick="syncVTitle()" class="text-[9px] font-black text-amber-600 hover:bg-amber-50 px-2 py-0.5 rounded-full border border-amber-100 transition-all uppercase">Sync Main</button>
@@ -592,8 +600,8 @@
     <script src="js/api.js"></script>
     <script src="js/shared-navigation.js?v=20261004-navigation-2"></script>
     <script src="js/upload-success-sound.js?v=20260905-upload-success-sound"></script>
-    <script src="js/publisher/renderer.js?v=20260627-vertical-cover-aesthetic"></script>
+    <script src="js/publisher/renderer.js?v=20261203-vertical-cover-dual"></script>
     <script src="js/publisher/services.js?v=0227"></script>
-    <script src="js/publisher/main.js?v=20261201-limited-free-one-year"></script>
+    <script src="js/publisher/main.js?v=20261203-vertical-cover-dual"></script>
 </body>
 </html>

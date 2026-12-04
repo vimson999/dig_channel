@@ -41,4 +41,4 @@ export DOUBAO_BROWSER_TTS_WORKER_ID="$WORKER_ID"
 # 真实浏览器任务必须串行执行，避免同一 Chrome profile 被并发控制。
 
 cd "$PROJECT_ROOT/src/backend"
-celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P solo -Q "$QUEUE_NAME" --hostname="doubao_browser_tts_${WORKER_ID}@%h" --without-gossip --without-mingle
+celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P solo -Q "$QUEUE_NAME" --hostname="doubao_browser_tts_${WORKER_ID}@%h" --without-gossip --without-mingle --without-heartbeat

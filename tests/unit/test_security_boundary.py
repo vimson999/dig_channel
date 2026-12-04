@@ -16,7 +16,7 @@ if BACKEND not in sys.path:
 from utils.security_config import SecurityConfigurationError, validate_security_config
 from config.production import ProductionConfig
 from models import db
-from services.zsxq_history_api_client_service import create_history_api_client
+from services.zsxq_history_api_client_service import ANALYSIS_WRITE_SCOPE, create_history_api_client
 
 
 def valid_production_config():
@@ -77,6 +77,11 @@ class ProductionBoundaryTests(unittest.TestCase):
         cls.history_client = create_history_api_client(
             tenant_id='boundary-test-tenant',
             name='boundary-test-client',
+        )
+        cls.analysis_write_client = create_history_api_client(
+            tenant_id='boundary-write-tenant',
+            name='boundary-write-client',
+            scopes=[ANALYSIS_WRITE_SCOPE],
         )
 
     @classmethod
@@ -156,6 +161,75 @@ class ProductionBoundaryTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
 
+    def test_signed_zsxq_analysis_push_enforces_write_scope(self):
+        from unittest.mock import patch
+
+        payload = {
+            'schema': 'zsxq-list-export/v1',
+            'kind': 'audio-pdf',
+            'exportedAt': '2026-11-27T09:00:00Z',
+            'summary': {'total': 1},
+            'items': [{
+                'fileId': 'f-1',
+                'name': '调研纪要样本.pdf',
+                'status': 'pending',
+                'downloadCount': 12,
+                'uploadTime': '2026-11-27 09:00',
+            }],
+        }
+        body = json.dumps(payload, separators=(',', ':')).encode('utf-8')
+        timestamp = str(int(time.time()))
+
+        def headers_for(client):
+            signing_string = '\n'.join([
+                client['app_id'],
+                timestamp,
+                'POST',
+                '/api/v1/zsxq-analysis/runs/push',
+                hashlib.sha256(body).hexdigest(),
+            ])
+            signature = hmac.new(
+                client['secret'].encode('utf-8'),
+                signing_string.encode('utf-8'),
+                hashlib.sha256,
+            ).hexdigest()
+            return {
+                'X-App-Id': client['app_id'],
+                'X-Timestamp': timestamp,
+                'X-Signature': signature,
+            }
+
+        read_only_resp = self.app.test_client().post(
+            '/api/v1/zsxq-analysis/runs/push',
+            data=body,
+            content_type='application/json',
+            headers=headers_for(self.history_client),
+            environ_base={'REMOTE_ADDR': '203.0.113.10'},
+        )
+        self.assertEqual(read_only_resp.status_code, 404)
+
+        with patch('apis.v1.zsxq_analysis.create_analysis_run') as mock_create, patch(
+            'models.User.query'
+        ) as mock_user_query:
+            mock_user_query.filter_by.return_value.order_by.return_value.first.return_value = type(
+                'Admin', (), {'id': 1, 'is_active': True, 'is_admin': True}
+            )()
+            mock_create.return_value = type(
+                'Run',
+                (),
+                {
+                    '_cached_summary_dict': {'id': 'run-1', 'kind': 'audio-pdf', 'item_count': 1},
+                },
+            )()
+            writer_resp = self.app.test_client().post(
+                '/api/v1/zsxq-analysis/runs/push',
+                data=body,
+                content_type='application/json',
+                headers=headers_for(self.analysis_write_client),
+                environ_base={'REMOTE_ADDR': '203.0.113.10'},
+            )
+        self.assertEqual(writer_resp.status_code, 201)
+
     def test_route_auth_reuses_user_resolved_by_project_guard(self):
         from flask import g
         from utils import auth_utils
@@ -163,16 +237,19 @@ class ProductionBoundaryTests(unittest.TestCase):
         resolved_user = object()
         with self.app.test_request_context('/api/v1/channels'):
             g.current_user = resolved_user
-            with patch.object(
-                auth_utils,
-                'get_user_from_token',
-                side_effect=AssertionError('must reuse request user'),
-            ), patch.object(
-                auth_utils,
-                'get_user_from_session',
-                side_effect=AssertionError('must reuse request user'),
-            ):
-                self.assertIs(resolved_user, auth_utils.get_current_user())
+            try:
+                with patch.object(
+                    auth_utils,
+                    'get_user_from_token',
+                    side_effect=AssertionError('must reuse request user'),
+                ), patch.object(
+                    auth_utils,
+                    'get_user_from_session',
+                    side_effect=AssertionError('must reuse request user'),
+                ):
+                    self.assertIs(resolved_user, auth_utils.get_current_user())
+            finally:
+                g.pop('current_user', None)
 
     def test_direct_login_filename_is_hidden(self):
         self.assertEqual(self.app.test_client().get('/login.html').status_code, 404)
@@ -197,6 +274,57 @@ class ProductionBoundaryTests(unittest.TestCase):
         config['RATELIMIT_STORAGE_URL'] = 'memory://'
         with self.assertRaises(SecurityConfigurationError):
             validate_security_config(config)
+
+    def test_local_bypass_uses_stale_cache_only_in_local_loopback_mode(self):
+        from sqlalchemy.exc import OperationalError
+        from flask import Flask
+        from utils import auth_utils
+
+        dev_app = Flask(__name__)
+        dev_app.config.update(
+            AUTH_MODE='local',
+            LOCAL_AUTH_BYPASS=True,
+            TESTING=False,
+        )
+        cached_admin = type(
+            'AdminUser',
+            (),
+            {
+                'id': 1,
+                'username': 'admin',
+                'email': 'a@example.com',
+                'display_name': 'Admin',
+                'avatar_url': None,
+                'is_active': True,
+                'is_verified': True,
+                'is_admin': True,
+                'timezone': 'Asia/Shanghai',
+                'language': 'zh-CN',
+                'created_at': None,
+                'updated_at': None,
+                'last_login_at': None,
+                'auth_version': 1,
+            },
+        )()
+        with dev_app.app_context():
+            auth_utils._cache_dev_fallback_user(cached_admin)
+            with auth_utils._DEV_FALLBACK_USER_CACHE_LOCK:
+                auth_utils._DEV_FALLBACK_USER_CACHE['expires_at'] = 0.0
+            with dev_app.test_request_context(
+                '/zsxq-analysis.html',
+                environ_base={'REMOTE_ADDR': '127.0.0.1'},
+            ), patch.object(
+                auth_utils,
+                '_light_user_query',
+                side_effect=OperationalError('SELECT 1', {}, Exception('server closed the connection unexpectedly')),
+            ), patch(
+                'services.runtime_guard.release_db_session_quietly'
+            ):
+                resolved = auth_utils._get_local_bypass_user()
+            self.assertIsNotNone(resolved)
+            self.assertEqual(resolved.id, 1)
+            with auth_utils._DEV_FALLBACK_USER_CACHE_LOCK:
+                auth_utils._DEV_FALLBACK_USER_CACHE.update({'expires_at': 0.0, 'stale_expires_at': 0.0, 'user': None})
 
 
 if __name__ == '__main__':

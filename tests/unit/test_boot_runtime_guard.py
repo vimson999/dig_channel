@@ -114,6 +114,65 @@ class BootRuntimeGuardTest(unittest.TestCase):
         client.ping.assert_called_once_with()
         client.close.assert_called_once_with()
 
+    def test_loopback_hosts_are_not_treated_as_tailscale_private_routes(self):
+        guard = load_guard_module()
+
+        self.assertFalse(guard._is_private_ip("127.0.0.1"))
+        self.assertFalse(guard._is_private_ip("localhost"))
+        self.assertFalse(guard._is_private_ip("::1"))
+        self.assertTrue(guard._is_private_ip("100.92.99.39"))
+        self.assertTrue(guard._is_private_ip("192.168.1.10"))
+
+    def test_all_loopback_ssh_tunnel_and_local_redis_skips_tailscale_check(self):
+        guard = load_guard_module()
+        env = {
+            "DIRECT_DATABASE_URL": "postgresql://u:p@127.0.0.1:15432/show_ytb_data",
+            "REDIS_URL": "redis://127.0.0.1:6379/7",
+            "CELERY_BROKER_URL": "redis://127.0.0.1:6379/8",
+            "CELERY_RESULT_BACKEND": "redis://127.0.0.1:6379/9",
+        }
+        with (
+            patch.object(guard, "dotenv_values", return_value={}),
+            patch.object(guard, "_run") as run_cmd,
+            patch.object(guard, "probe_runtime_url") as probe,
+        ):
+            errors = guard.check_dependencies(environ=env, timeout=2.0)
+
+        self.assertEqual(errors, [])
+        run_cmd.assert_not_called()
+        probed = [call.args[0] for call in probe.call_args_list]
+        self.assertEqual(probed, ["PostgreSQL", "Redis cache"])
+
+    def test_mixed_tailscale_pg_and_local_redis_checks_utun_only_for_private_host(self):
+        guard = load_guard_module()
+        env = {
+            "DIRECT_DATABASE_URL": "postgresql://u:p@100.92.99.39:5432/show_ytb_data",
+            "REDIS_URL": "redis://127.0.0.1:6379/4",
+            "CELERY_BROKER_URL": "redis://127.0.0.1:6379/5",
+            "CELERY_RESULT_BACKEND": "redis://127.0.0.1:6379/6",
+        }
+
+        def fake_run(cmd, timeout):
+            if cmd[:2] == ["tailscale", "status"]:
+                return '{"BackendState":"Running","TailscaleIPs":["100.96.3.12"],"Self":{"Online":true}}'
+            if cmd == ["route", "-n", "get", "100.92.99.39"]:
+                return "route to: 100.92.99.39\ninterface: utun5\n"
+            raise AssertionError(f"Unexpected command: {cmd}")
+
+        with (
+            patch.object(guard, "dotenv_values", return_value={}),
+            patch.object(guard, "_run", side_effect=fake_run) as run_cmd,
+            patch.object(guard, "probe_runtime_url") as probe,
+        ):
+            errors = guard.check_dependencies(environ=env, timeout=2.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            [call.args[0] for call in run_cmd.call_args_list],
+            [["tailscale", "status", "--json"], ["route", "-n", "get", "100.92.99.39"]],
+        )
+        self.assertEqual(probe.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

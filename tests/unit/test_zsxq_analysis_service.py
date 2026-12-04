@@ -13,14 +13,17 @@ if str(BACKEND_DIR) not in sys.path:
 from services.zsxq_analysis_service import (  # noqa: E402
     ANALYSIS_VERSION,
     ZsxqAnalysisValidationError,
+    _DETAIL_CACHE,
     analyze_source_bytes,
     build_analysis_run_detail,
     create_analysis_run,
+    drain_pending_ingest_jobs,
     get_analysis_run,
+    get_cached_analysis_run_detail,
     list_analysis_items,
     list_analysis_runs,
 )
-from models import User, db  # noqa: E402
+from models import User, ZsxqAnalysisRun, db  # noqa: E402
 
 
 def _payload(kind="pdf", items=None, summary=None):
@@ -327,6 +330,273 @@ class ZsxqAnalysisPersistenceTest(unittest.TestCase):
             "medium": 2,
             "long": 1,
         })
+
+    def test_audio_pdf_kind_handles_extension_export_and_item_sorting_filtering(self):
+        payload = {
+            "schema": "zsxq-list-export/v1",
+            "kind": "audio-pdf",
+            "exportedAt": "2026-11-27T09:00:00.000Z",
+            "summary": {"total": 3},
+            "items": [
+                {
+                    "name": "高盛-AI算力跟踪_纪要.pdf",
+                    "uploadTime": "2026-11-25 10:30",
+                    "downloadCount": 18,
+                    "status": "pending",
+                    "fileId": None,
+                    "topicId": "topic-a",
+                    "groupName": "前沿信息收录",
+                    "fileSize": 3000,
+                    "duration": 0,
+                },
+                {
+                    "name": "摩根士丹利-机器人产业链_纪要.pdf",
+                    "uploadTime": "2026-11-27 08:15",
+                    "downloadCount": 42,
+                    "status": "done",
+                    "fileId": "pdf-2",
+                    "topicId": "topic-b",
+                    "groupName": "前沿信息收录",
+                    "fileSize": 1500,
+                    "duration": 0,
+                },
+                {
+                    "name": "旧纪要样本.pdf",
+                    "uploadTime": "未知",
+                    "downloadCount": 5,
+                    "status": "failed",
+                    "fileId": "pdf-3",
+                    "topicId": None,
+                    "groupName": None,
+                    "fileSize": 500,
+                    "duration": 0,
+                },
+            ],
+        }
+        run = create_analysis_run(
+            user_id=1,
+            source_bytes=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            source_filename="audio-pdf.json",
+            expected_kind="audio-pdf",
+        )
+        self.assertEqual(run.kind, "audio-pdf")
+        self.assertEqual(run.item_count, 3)
+
+        asc_items, asc_total = list_analysis_items(
+            user_id=1, run_id=run.id, page=1, per_page=20, sort="downloads_asc"
+        )
+        self.assertEqual(asc_total, 3)
+        self.assertEqual([item["download_count"] for item in asc_items], [5, 18, 42])
+
+        latest_items, _ = list_analysis_items(
+            user_id=1, run_id=run.id, page=1, per_page=20, sort="latest"
+        )
+        self.assertEqual(latest_items[0]["file_id"], "pdf-2")
+        self.assertIsNone(latest_items[2]["upload_time"])
+
+        filtered, filtered_total = list_analysis_items(
+            user_id=1,
+            run_id=run.id,
+            page=1,
+            per_page=20,
+            q="高盛",
+            min_downloads=10,
+        )
+        self.assertEqual(filtered_total, 1)
+        self.assertEqual(filtered[0]["name"], "高盛-AI算力跟踪_纪要.pdf")
+
+    def test_parses_dom_scanned_upload_times_and_sorts_audio_by_duration(self):
+        payload = {
+            "schema": "zsxq-list-export/v1",
+            "kind": "audio",
+            "exportedAt": "2026-11-27T09:00:00.000Z",
+            "summary": {"total": 3},
+            "items": [
+                {
+                    "name": "短音频.mp3",
+                    "uploadTime": "今天 09:30",
+                    "downloadCount": 12,
+                    "status": "pending",
+                    "fileId": "a-1",
+                    "duration": 300,
+                },
+                {
+                    "name": "长音频.mp3",
+                    "uploadTime": "11-25 14:20",
+                    "downloadCount": 5,
+                    "status": "done",
+                    "fileId": "a-2",
+                    "duration": 3600,
+                },
+                {
+                    "name": "昨日音频.mp3",
+                    "uploadTime": "昨天 18:00",
+                    "downloadCount": 20,
+                    "status": "pending",
+                    "fileId": "a-3",
+                    "duration": 1200,
+                },
+            ],
+        }
+        run = create_analysis_run(
+            user_id=1,
+            source_bytes=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            source_filename="audio-dom.json",
+            expected_kind="audio",
+        )
+        self.assertEqual(run.item_count, 3)
+
+        desc_items, _ = list_analysis_items(
+            user_id=1, run_id=run.id, page=1, per_page=20, sort="duration_desc"
+        )
+        self.assertEqual([item["duration_seconds"] for item in desc_items], [3600, 1200, 300])
+
+        asc_items, _ = list_analysis_items(
+            user_id=1, run_id=run.id, page=1, per_page=20, sort="duration_asc"
+        )
+        self.assertEqual([item["duration_seconds"] for item in asc_items], [300, 1200, 3600])
+        self.assertTrue(all(item["upload_time"] is not None for item in asc_items))
+
+    def test_filters_items_by_upload_date_range_and_builds_detail_with_items(self):
+        payload = {
+            "schema": "zsxq-list-export/v1",
+            "kind": "audio-pdf",
+            "exportedAt": "2026-11-27T09:00:00.000Z",
+            "summary": {"total": 4},
+            "items": [
+                {
+                    "name": "今日纪要.pdf",
+                    "uploadTime": "2026-11-27T09:30:00+08:00",
+                    "downloadCount": 20,
+                    "status": "done",
+                    "fileId": "d-1",
+                },
+                {
+                    "name": "昨日纪要.pdf",
+                    "uploadTime": "2026-11-26T23:50:00+08:00",
+                    "downloadCount": 15,
+                    "status": "done",
+                    "fileId": "d-2",
+                },
+                {
+                    "name": "三天前纪要.pdf",
+                    "uploadTime": "2026-11-24T12:00:00+08:00",
+                    "downloadCount": 40,
+                    "status": "done",
+                    "fileId": "d-3",
+                },
+                {
+                    "name": "未知时间纪要.pdf",
+                    "uploadTime": "未知",
+                    "downloadCount": 99,
+                    "status": "pending",
+                    "fileId": "d-4",
+                },
+            ],
+        }
+        run = create_analysis_run(
+            user_id=1,
+            source_bytes=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            source_filename="date-filter.json",
+            expected_kind="audio-pdf",
+        )
+
+        range_items, range_total = list_analysis_items(
+            user_id=1,
+            run_id=run.id,
+            page=1,
+            per_page=20,
+            date_from="2026-11-26",
+            date_to="2026-11-27",
+        )
+        self.assertEqual(range_total, 2)
+        self.assertEqual([item["file_id"] for item in range_items], ["d-1", "d-2"])
+
+        detail_without_items = build_analysis_run_detail(run)
+        self.assertNotIn("items", detail_without_items)
+
+        detail_with_items = build_analysis_run_detail(run, include_items=True)
+        self.assertEqual(len(detail_with_items["items"]), 4)
+        self.assertEqual(detail_with_items["items"][0]["file_id"], "d-1")
+
+        with self.assertRaises(ZsxqAnalysisValidationError):
+            list_analysis_items(
+                user_id=1,
+                run_id=run.id,
+                page=1,
+                per_page=20,
+                date_from="2026/11/26",
+            )
+
+        cached = get_cached_analysis_run_detail(
+            user_id=1,
+            run_id=run.id,
+            kind="audio-pdf",
+            analysis_version=run.analysis_version,
+            include_items=True,
+        )
+        self.assertIsNotNone(cached)
+        self.assertEqual(len(cached["items"]), 4)
+        self.assertIsNone(
+            get_cached_analysis_run_detail(user_id=999, run_id=run.id)
+        )
+
+        # Clearing memory cache still reloads cleanly from the per-user SSD cache.
+        _DETAIL_CACHE.clear()
+        reloaded = build_analysis_run_detail(run, include_items=True)
+        self.assertEqual([row["file_id"] for row in reloaded["items"]], ["d-1", "d-2", "d-3", "d-4"])
+
+    def test_async_ingest_queue_serves_immediately_and_drains_to_db(self):
+        payload = {
+            "schema": "zsxq-list-export/v1",
+            "kind": "audio-pdf",
+            "exportedAt": "2026-11-27T09:00:00.000Z",
+            "summary": {"total": 2},
+            "items": [
+                {
+                    "name": "队列测试今日.pdf",
+                    "uploadTime": "2026-11-27T10:00:00+08:00",
+                    "downloadCount": 25,
+                    "status": "done",
+                    "fileId": "q-1",
+                },
+                {
+                    "name": "队列测试旧日.pdf",
+                    "uploadTime": "2026-11-20T10:00:00+08:00",
+                    "downloadCount": 40,
+                    "status": "done",
+                    "fileId": "q-2",
+                },
+            ],
+        }
+        queued = create_analysis_run(
+            user_id=1,
+            source_bytes=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            source_filename="queued.json",
+            expected_kind="audio-pdf",
+            async_persist=True,
+        )
+        self.assertEqual(queued.status, "queued")
+        self.assertIsNone(get_analysis_run(user_id=1, run_id=queued.id))
+
+        runs, total = list_analysis_runs(user_id=1, kind="audio-pdf", page=1, per_page=20)
+        self.assertEqual(total, 1)
+        self.assertEqual(runs[0]["id"], queued.id)
+        self.assertEqual(runs[0]["status"], "queued")
+
+        detail = build_analysis_run_detail(queued, include_items=True)
+        self.assertEqual(len(detail["items"]), 2)
+
+        drained = drain_pending_ingest_jobs(max_jobs=10)
+        self.assertEqual(drained, 1)
+
+        db_run = get_analysis_run(user_id=1, run_id=queued.id)
+        self.assertIsNotNone(db_run)
+        self.assertEqual(db_run.status, "completed")
+        self.assertEqual(
+            db.session.query(ZsxqAnalysisRun).filter_by(id=queued.id).count(),
+            1,
+        )
 
 
 if __name__ == "__main__":

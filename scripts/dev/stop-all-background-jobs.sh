@@ -49,7 +49,7 @@ kill_project_processes() {
   local awk_filter="$2"
   local pids
 
-  pids="$(ps -axo pid=,command= | awk -v project="$PROJECT_ROOT" "$awk_filter")"
+  pids="$(ps -ww -axo pid=,command= | awk -v project="$PROJECT_ROOT" "$awk_filter")"
   if [ -z "$pids" ]; then
     echo "✅ 未发现 ${label}。"
     return 0
@@ -60,7 +60,7 @@ kill_project_processes() {
   sleep 1
 
   local pending
-  pending="$(ps -axo pid=,command= | awk -v project="$PROJECT_ROOT" "$awk_filter")"
+  pending="$(ps -ww -axo pid=,command= | awk -v project="$PROJECT_ROOT" "$awk_filter")"
   if [ -n "$pending" ]; then
     echo "⚠️ ${label} 未及时退出，强制清理: $pending"
     echo "$pending" | xargs kill -KILL 2>/dev/null || true
@@ -106,7 +106,7 @@ run_if_exists "$SCRIPT_DIR/stop-celery.sh"
 echo
 echo "5/5 项目范围兜底清理，避免旧 worker/调度器残留..."
 kill_project_processes "本项目 Celery worker 残留进程" '
-  index($0, project "/venv/bin/celery") && $0 ~ / worker( |$)/ { print $1 }
+  index($0, project "/") && $0 ~ /\/venv[^\/ ]*\/bin\/celery/ && $0 ~ / worker( |$)/ { print $1 }
 '
 kill_project_processes "本项目 Celery 启动包装脚本残留进程" '
   index($0, project "/scripts/dev/run-celery-") { print $1 }
@@ -117,8 +117,8 @@ kill_project_processes "本项目 Watchdog/调度器残留进程" '
 
 echo
 echo "🔍 剩余后台进程检查："
-if ! remaining="$(ps -axo pid=,command= | awk -v project="$PROJECT_ROOT" '
-  index($0, project) && ($0 ~ /\/venv\/bin\/celery/ || $0 ~ /\/scripts\/dev\/run-celery-/ || $0 ~ /celery_watchdog_loop/ || $0 ~ /run_.*scheduler/ || $0 ~ /run_scheduler\.py/) { print }
+if ! remaining="$(ps -ww -axo pid=,command= | awk -v project="$PROJECT_ROOT" '
+  index($0, project) && ($0 ~ /\/venv[^\/ ]*\/bin\/celery/ || $0 ~ /\/scripts\/dev\/run-celery-/ || $0 ~ /celery_watchdog_loop/ || $0 ~ /run_.*scheduler/ || $0 ~ /run_scheduler\.py/) { print }
 ')"; then
   echo "❌ 无法完成后台进程残留检查，拒绝报告重启前环境已清理。"
   exit 1

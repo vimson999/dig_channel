@@ -5,8 +5,8 @@
 echo "🔍 正在查找 doubao_browser_tts Celery Worker..."
 
 find_worker_pids() {
-    ps -axo pid=,command= | awk '
-        /\/venv\/bin\/celery/ && / -Q doubao_browser_tts( |$)/ { print $1 }
+    ps -ww -axo pid=,command= | awk '
+        /\/venv[^\/ ]*\/bin\/celery/ && / -Q doubao_browser_tts( |$)/ { print $1 }
     '
 }
 

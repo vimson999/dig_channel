@@ -334,7 +334,7 @@ class SharedNavigation {
                     },
                     {
                         "id": "zsxq-analysis",
-                        "name": "星球清单分析",
+                        "name": "列表数据跟踪",
                         "icon": "fas fa-chart-pie",
                         "href": "zsxq-analysis.html",
                         "group": "星球情报"
@@ -383,10 +383,10 @@ class SharedNavigation {
                     },
                     {
                         "id": "codex-pdf-analyses",
-                        "name": "Codex PDF 分析归档",
+                        "name": "AI解析研报热点",
                         "icon": "fas fa-file-circle-check",
                         "href": "codex-pdf-analyses.html",
-                        "group": "Codex PDF 分析"
+                        "group": "AI解析研报热点"
                     }
                 ]
             },

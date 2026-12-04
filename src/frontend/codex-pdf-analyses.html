@@ -5,14 +5,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="robots" content="noindex,nofollow">
     <title>Codex PDF 分析归档 - Shioa</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
-    <link rel="stylesheet" href="css/codex-pdf-analyses.css?v=20261110-4">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" media="print" onload="this.media='all'">
+    <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css"></noscript>
+    <link rel="stylesheet" href="css/codex-pdf-analyses.css?v=20261127-fast-archive">
 </head>
 <body class="codex-pdf-archive-page">
     <main class="archive-shell">
         <header class="archive-hero">
-            <div class="archive-hero-mark" aria-hidden="true"><i class="fa-solid fa-book-open"></i></div>
-            <div><span class="archive-kicker">CODEX RESEARCH ARCHIVE</span><h1>PDF 分析归档</h1></div>
+            <div class="archive-hero-main">
+                <div class="archive-hero-mark" aria-hidden="true"><i class="fa-solid fa-book-open"></i></div>
+                <div class="archive-hero-text">
+                    <span class="archive-kicker">CODEX RESEARCH ARCHIVE</span>
+                    <h1>PDF 分析归档</h1>
+                </div>
+            </div>
+            <p class="archive-hero-subtitle">结构化研报热度归档、四轨选题候选与 PDF 原始证据追溯</p>
         </header>
 
         <div id="archive-status" class="archive-status" role="status" aria-live="polite"></div>
@@ -20,7 +27,10 @@
         <div class="archive-layout">
             <aside class="history-panel" aria-labelledby="history-heading">
                 <div class="panel-heading">
-                    <div><span class="eyebrow">历史记录</span><h2 id="history-heading">分析批次</h2></div>
+                    <div>
+                        <span class="eyebrow">历史记录</span>
+                        <h2 id="history-heading">分析批次</h2>
+                    </div>
                     <span id="history-count" class="count-pill">0</span>
                 </div>
                 <div id="history-list" class="history-list" aria-live="polite">
@@ -37,16 +47,16 @@
                 <div id="report-empty" class="report-empty">
                     <div class="empty-icon"><i class="fa-regular fa-file-lines"></i></div>
                     <h2>选择一份分析报告</h2>
-                    <p>每份报告保留独立版本和 PDF 证据引用。</p>
+                    <p>每份报告保留独立版本、结构化章节与 PDF 证据引用。</p>
                 </div>
                 <div id="report-content" hidden></div>
             </section>
         </div>
     </main>
 
-    <script src="js/env.js"></script>
+    <script src="js/env.js?v=20261127-fast-filter-2"></script>
     <script src="js/config.js"></script>
     <script src="js/shared-navigation.js?v=20261110-codex-pdf"></script>
-    <script src="js/codex-pdf-analyses.js?v=20261110-4"></script>
+    <script src="js/codex-pdf-analyses.js?v=20261127-fast-archive"></script>
 </body>
 </html>

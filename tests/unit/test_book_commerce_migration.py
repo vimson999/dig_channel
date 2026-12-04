@@ -21,7 +21,7 @@ def test_isolated_migration_keeps_existing_alembic_revision(tmp_path):
     with engine.connect() as connection:
         assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one() == '20261112_upower_topics'
         assert connection.execute(text('SELECT input_revision FROM bc_state WHERE id=1')).scalar_one() == 0
-        assert len([t for t in inspect(connection).get_table_names() if t.startswith('bc_')]) == 15
+        assert len([t for t in inspect(connection).get_table_names() if t.startswith('bc_')]) == 17
     downgrade(engine)
     with engine.connect() as connection:
         assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one() == '20261112_upower_topics'
@@ -41,7 +41,7 @@ def test_downgrade_refuses_to_discard_business_data(tmp_path):
         downgrade(engine)
     assert set(inspect(engine).get_table_names()) == original_tables
     with engine.connect() as connection:
-        assert connection.execute(text('SELECT version_num FROM alembic_version_book_commerce')).scalar_one() == 'bc_20261118_02'
+        assert connection.execute(text('SELECT version_num FROM alembic_version_book_commerce')).scalar_one() == 'bc_20261124_01'
         assert connection.execute(text("SELECT name FROM bc_accounts WHERE id='a'")).scalar_one() == '账号'
     engine.dispose()
 
@@ -57,7 +57,7 @@ def test_downgrade_refuses_to_discard_category_data(tmp_path):
         downgrade(engine)
     with engine.connect() as connection:
         assert connection.execute(text("SELECT path FROM bc_categories WHERE id='c'")).scalar_one() == '赛道'
-        assert connection.execute(text('SELECT version_num FROM alembic_version_book_commerce')).scalar_one() == 'bc_20261118_02'
+        assert connection.execute(text('SELECT version_num FROM alembic_version_book_commerce')).scalar_one() == 'bc_20261124_01'
     engine.dispose()
 
 
@@ -78,8 +78,8 @@ def test_postgres_track_preserves_unknown_main_revision():
     upgrade(engine)
     with engine.connect() as connection:
         assert connection.execute(text('SELECT version_num FROM alembic_version')).scalar_one() == '20261112_upower_topics'
-        assert connection.execute(text('SELECT version_num FROM alembic_version_book_commerce')).scalar_one() == 'bc_20261118_02'
-        assert len([t for t in inspect(connection).get_table_names() if t.startswith('bc_')]) == 15
+        assert connection.execute(text('SELECT version_num FROM alembic_version_book_commerce')).scalar_one() == 'bc_20261124_01'
+        assert len([t for t in inspect(connection).get_table_names() if t.startswith('bc_')]) == 17
         from alembic.autogenerate import compare_metadata
         from alembic.migration import MigrationContext
         from models import db

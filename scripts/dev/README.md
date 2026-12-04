@@ -10,9 +10,17 @@ Full local restart:
 - `./scripts/dev/stop-backend.sh` 只停止本地 Flask 后端，默认端口 `5001`
 - `./scripts/dev/stop-all-background-jobs.sh` 只停止 Celery worker、Watchdog 和计划任务，不停止 Flask 后端
 
+Redis local / cloud switchable mode (per-machine, PostgreSQL untouched):
+
+- `./scripts/dev/switch-redis-mode.sh status` 查看当前 Redis 模式（`local` / `cloud`）、双端 `PING` 延迟、脱敏 URL 与当前 Broker 业务队列及 `pidbox` 残留统计
+- `./scripts/dev/switch-redis-mode.sh local --restart` 将 5 项 Redis 配置切至本机 `127.0.0.1:6379` 并重启整栈（保持各机器专属三库组：MacBook Pro `7/8/9`、Mac mini `4/5/6`，避开 `local_snapshot_cache` 占用的本地 `db0`）；若 `.env` 配了 `REDIS_CLOUD_LAUNCHD_LABEL`，重启后自动停用多余的 `:16379` Redis 隧道（绝不动 `:15432` PostgreSQL 隧道）
+- `./scripts/dev/switch-redis-mode.sh cloud --restart` 自动确保远端 Redis 隧道连通并切回云端 Redis 重启整栈；首次从云端切本地会自动把当前云端地址保存到 `.env` 的 `REDIS_CLOUD_BASE_URL`
+- 切前若旧 Broker 仍有非空业务队列会默认拦截，确认无在途任务或历史废弃任务后可加 `--force`；完整契约与 Mac mini 切换步骤见 [`../../docs/operations/REDIS_DB_ALLOCATION.md`](../../docs/operations/REDIS_DB_ALLOCATION.md)
+- 所有 `scripts/dev/run-celery*.sh` 必须保留 `--without-heartbeat`，避免云端模式下 `O(N^2)` 心跳风暴打满公网出口
+
 Host reboot recovery:
 
-- `./scripts/dev/check-boot-runtime-dependencies.py` 在主机启动后验证 Tailscale 已登录且在线、私网服务走 `utun*` 而不是 `198.18.0.1` 代理 TUN，并以认证后的 PostgreSQL `SELECT 1` 与 Redis `PING` 验证协议级 readiness；任一条件失败即返回 3，且不输出凭据
+- `./scripts/dev/check-boot-runtime-dependencies.py` 在主机启动后对配置的 PostgreSQL / Redis 端点执行认证后的 `SELECT 1` 与 `PING` readiness 探测；若存在非回环私网端点（如 Tailscale 地址），还会验证 Tailscale 在线且路由走 `utun*`（拒绝 `198.18.0.1` 代理 TUN）。纯回环 SSH 隧道和本地 Redis 模式会跳过 Tailscale 路由检查；任一依赖条件失败即返回 3，且不输出凭据
 - `./scripts/dev/start-dev-stack-after-boot.sh` 等待上述依赖，通过后启动 PgBouncer、执行不可中断任务安全门，再以前台方式启动后端；后端按默认清单补齐 7 类 worker、Watchdog 和 scheduler。健康后端已存在时脚本幂等退出
 - [`../../docs/operations/com.dig-ytb.dev-stack.plist.example`](../../docs/operations/com.dig-ytb.dev-stack.plist.example) 是可审计的 LaunchAgent 模板。它属于主机登录配置，必须人工复制到 `~/Library/LaunchAgents/com.dig-ytb.dev-stack.plist` 并用 `launchctl bootstrap gui/$(id -u) ...` 启用；自动巡检不得无人值守安装
 

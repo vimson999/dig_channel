@@ -5,46 +5,71 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4f5f1">
   <title>图书带货情报 - Shioa</title>
-  <link rel="stylesheet" href="css/book-commerce.css">
+  <link rel="stylesheet" href="css/book-commerce.css?v=20261126-ui">
 </head>
-<body>
+<body class="book-commerce-page">
 <main class="commerce">
   <header class="hero">
     <div class="hero-copy">
-      <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>内容观察 · 数据情报</p>
-      <h1>图书带货情报</h1>
-      <p class="hero-description">从账号、商品和视频的日度变化中，找到值得继续研究的内容。</p>
+      <div class="hero-title-row">
+        <span class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>内容观察 · 数据情报</span>
+        <span id="header-freshness" class="header-freshness" hidden></span>
+      </div>
+      <div class="hero-headline">
+        <h1>图书带货情报</h1>
+        <p class="hero-description">追踪对标账号、橱窗商品与视频互动的日度变化，快速筛选高潜图书与可拆解选题。</p>
+      </div>
     </div>
-    <button id="refresh" class="button button-quiet" type="button"><span aria-hidden="true">↻</span> 刷新数据</button>
+    <div class="hero-actions">
+      <button id="refresh" class="button button-quiet" type="button">
+        <svg class="btn-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M16.5 10a6.5 6.5 0 1 1-1.66-4.35" stroke-linecap="round"/>
+          <path d="M16.5 3.5v3.25h-3.25" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>刷新数据</span>
+      </button>
+    </div>
   </header>
 
   <p id="notice" role="status" aria-live="polite"></p>
 
   <section class="overview" aria-labelledby="overview-title">
-    <div class="section-heading">
-      <div><p class="section-kicker">当前数据集</p><h2 id="overview-title">数据概况</h2></div>
-      <p class="section-note">汇总已导入的对标资料</p>
-    </div>
+    <h2 id="overview-title" class="sr-only">数据概况</h2>
     <div id="summary" class="summary" aria-label="数据概况"></div>
   </section>
 
   <section class="workspace" aria-label="情报浏览">
     <div class="workspace-heading">
-      <div class="workspace-title"><p class="section-kicker">发现机会</p><h2>情报浏览</h2></div>
       <div class="toolbar">
         <nav id="tabs" aria-label="情报栏目">
-          <button type="button" data-tab="accounts" aria-selected="true">账号概览</button>
-          <button type="button" data-tab="products" aria-selected="false">商品动销</button>
-          <button type="button" data-tab="videos" aria-selected="false">视频互动</button>
-          <button type="button" data-tab="candidates" aria-selected="false">候选池</button>
-          <button type="button" data-tab="decisions" aria-selected="false">我的标记</button>
-          <button type="button" data-tab="imports" aria-selected="false" hidden>数据导入</button>
+          <button type="button" data-tab="accounts" aria-selected="true">
+            <span class="tab-label">账号概览</span>
+            <span class="tab-badge" data-tab-count="accounts" hidden></span>
+          </button>
+          <button type="button" data-tab="marketplace" aria-selected="false">
+            <span class="tab-label">选品广场</span>
+            <span class="tab-badge" data-tab-count="marketplace" hidden></span>
+          </button>
+          <button type="button" data-tab="products" aria-selected="false">
+            <span class="tab-label">商品动销</span>
+          </button>
+          <button type="button" data-tab="videos" aria-selected="false">
+            <span class="tab-label">视频互动</span>
+          </button>
+          <button type="button" data-tab="candidates" aria-selected="false">
+            <span class="tab-label">候选池</span>
+          </button>
+          <button type="button" data-tab="decisions" aria-selected="false">
+            <span class="tab-label">我的标记</span>
+          </button>
+          <button type="button" data-tab="imports" aria-selected="false" hidden>
+            <span class="tab-label">数据导入</span>
+          </button>
         </nav>
       </div>
     </div>
 
     <div id="filters-panel" class="filters-panel">
-      <div class="filters-heading"><div><h3>筛选条件</h3><p>按赛道和日期查看相关情报</p></div></div>
       <div class="filters">
         <div class="filter-field category-filter" id="category-filter">
           <span id="category-label">赛道</span>
@@ -52,34 +77,188 @@
             <span id="category-summary">全部赛道</span><span class="category-chevron" aria-hidden="true">⌄</span>
           </button>
           <div id="category-menu" class="category-menu" hidden>
-            <input id="category-search" type="search" autocomplete="off" placeholder="搜索赛道名称或路径">
+            <div class="category-search-wrap">
+              <input id="category-search" type="search" autocomplete="off" placeholder="搜索赛道名称或路径">
+            </div>
             <p class="category-menu-hint">可勾选多个；命中任一所选赛道即显示</p>
             <div id="category-options" class="category-options" role="group" aria-label="赛道选项"></div>
-            <div class="category-menu-footer"><span id="category-selection-count">未选择赛道</span><button id="category-clear" type="button">清空</button></div>
+            <div class="category-menu-footer">
+              <span id="category-selection-count">未选择赛道</span>
+              <button id="category-clear" type="button">清空</button>
+            </div>
           </div>
-          <div id="selected-categories" class="selected-categories" aria-live="polite"></div>
         </div>
-        <label class="filter-field"><span>业务日期</span><input id="business-date" type="date"></label>
-        <label class="filter-field" id="scope-label" hidden><span>销量范围</span><select id="scope"><option value="account_listing">账号橱窗</option><option value="platform_listing">平台商品</option></select></label>
-        <label class="filter-field" id="decision-label" hidden><span>标记筛选</span><select id="decision-filter"><option value="visible">未忽略</option><option value="all">全部</option><option value="saved">已收藏</option><option value="to_research">待研究</option><option value="dismissed">已忽略</option><option value="pending">待处理</option></select></label>
-        <button id="load" class="button button-primary" type="button">查看情报</button>
+
+        <label class="filter-field" id="account-filter-label">
+          <span>频道名称</span>
+          <select id="account-filter"><option value="">全部频道</option></select>
+        </label>
+
+        <label class="filter-field" id="business-date-label">
+          <span id="business-date-title">业务日期</span>
+          <input id="business-date" type="date">
+        </label>
+
+        <label class="filter-field" id="scope-label" hidden>
+          <span>销量范围</span>
+          <select id="scope">
+            <option value="account_listing">账号橱窗</option>
+            <option value="platform_listing">平台商品</option>
+          </select>
+        </label>
+
+        <label class="filter-field" id="decision-label" hidden>
+          <span>标记筛选</span>
+          <select id="decision-filter">
+            <option value="visible">未忽略</option>
+            <option value="all">全部</option>
+            <option value="saved">已收藏</option>
+            <option value="to_research">待研究</option>
+            <option value="dismissed">已忽略</option>
+            <option value="pending">待处理</option>
+          </select>
+        </label>
+
+        <div class="filter-actions">
+          <button id="load" class="button button-primary" type="button">查看情报</button>
+          <button id="reset-filters" class="button button-ghost" type="button" hidden>重置</button>
+        </div>
       </div>
+
+      <div id="selected-categories" class="selected-categories" aria-live="polite"></div>
       <p id="context" class="context-line" role="status"></p>
     </div>
 
-    <div id="results-heading" class="results-heading"><div><p class="section-kicker">浏览结果</p><h3 id="results-title">账号概览</h3></div><span id="result-count" class="result-count"></span></div>
+    <div id="marketplace-panel" class="filters-panel mkt-panel" hidden>
+      <div class="mkt-panel-head">
+        <div class="mkt-head-copy">
+          <h3>选品广场 · 智能分类与佣金检索</h3>
+          <p>按细分赛道、单单收益与口碑筛选微信小店图书，弥补小店后台检索盲区</p>
+        </div>
+        <div class="mkt-presets" role="group" aria-label="快捷筛选预设">
+          <button type="button" class="preset-chip" data-preset="clean-high">高佣非坑 ≥20%</button>
+          <button type="button" class="preset-chip" data-preset="health-high">养生高佣蓝海</button>
+          <button type="button" class="preset-chip" data-preset="ultra-high">超高佣 ≥40%</button>
+          <button type="button" class="preset-chip preset-reset" data-preset="reset">重置条件</button>
+        </div>
+      </div>
+
+      <div id="mkt-tracks" class="mkt-tracks" role="group" aria-label="细分赛道"></div>
+
+      <div class="mkt-primary-row">
+        <label class="filter-field mkt-field-wide">
+          <span>关键词 / 店铺 / SPU</span>
+          <input id="mkt-q" type="search" placeholder="搜索书名、作者、店铺名或 SPU ID">
+        </label>
+
+        <label class="filter-field mkt-field-status">
+          <span>选品状态</span>
+          <select id="mkt-status">
+            <option value="active">未剔除 (有效)</option>
+            <option value="inbox">待筛选</option>
+            <option value="candidate">拟测品</option>
+            <option value="testing">测品中</option>
+            <option value="excluded">已剔除</option>
+            <option value="all">全部状态</option>
+          </select>
+        </label>
+
+        <label class="filter-field mkt-field-sort">
+          <span>排序方式</span>
+          <select id="mkt-sort">
+            <option value="potential">综合收益潜力</option>
+            <option value="commission_yuan_desc">单单佣金 从高到低</option>
+            <option value="commission_rate_desc">佣金率 从高到低</option>
+            <option value="monthly_sales_desc">月销量 从高到低</option>
+            <option value="promoters_asc">带货达人 从少到多(蓝海)</option>
+            <option value="price_asc">售价 从低到高</option>
+            <option value="updated_desc">最近采集时间</option>
+          </select>
+        </label>
+
+        <div class="mkt-checks">
+          <label class="mkt-check"><input id="mkt-exclude-k12" type="checkbox"><span>排除 K12 教辅</span></label>
+          <label class="mkt-check"><input id="mkt-exclude-warnings" type="checkbox"><span>排除限流预警</span></label>
+        </div>
+
+        <div class="mkt-search-actions">
+          <button id="mkt-toggle-advanced" class="button button-quiet button-sm" type="button" aria-expanded="true" aria-controls="mkt-numeric-panel">
+            <span>数值筛选</span>
+            <span id="mkt-advanced-count" class="filter-badge" hidden>0</span>
+          </button>
+          <button id="mkt-search-btn" class="button button-primary" type="button">筛选选品</button>
+        </div>
+      </div>
+
+      <div id="mkt-numeric-panel" class="mkt-numeric-grid">
+        <div class="mkt-range-group">
+          <span class="mkt-group-label">佣金率 (%)</span>
+          <div class="mkt-range-pair">
+            <input id="mkt-min-comm" type="number" min="0" max="100" step="1" placeholder="最低 20" aria-label="最低佣金率 (%)">
+            <span class="mkt-range-sep" aria-hidden="true">–</span>
+            <input id="mkt-max-comm" type="number" min="0" max="100" step="1" placeholder="最高 80" aria-label="最高佣金率 (%)">
+          </div>
+        </div>
+
+        <label class="filter-field mkt-num-field">
+          <span>单单赚 ≥ (元)</span>
+          <input id="mkt-min-comm-yuan" type="number" min="0" step="1" placeholder="如 10">
+        </label>
+
+        <label class="filter-field mkt-num-field">
+          <span>最低月销</span>
+          <input id="mkt-min-sales" type="number" min="0" step="50" placeholder="如 300">
+        </label>
+
+        <div class="mkt-range-group">
+          <span class="mkt-group-label">到手价 (元)</span>
+          <div class="mkt-range-pair">
+            <input id="mkt-min-price" type="number" min="0" step="1" placeholder="最低 25" aria-label="最低售价 (元)">
+            <span class="mkt-range-sep" aria-hidden="true">–</span>
+            <input id="mkt-max-price" type="number" min="0" step="1" placeholder="最高 150" aria-label="最高售价 (元)">
+          </div>
+        </div>
+
+        <label class="filter-field mkt-num-field">
+          <span>好评率 ≥ (%)</span>
+          <input id="mkt-min-good" type="number" min="0" max="100" step="0.5" placeholder="如 94">
+        </label>
+      </div>
+
+      <p id="mkt-context" class="context-line" role="status"></p>
+    </div>
+
+    <div id="results-heading" class="results-heading">
+      <div class="results-title-wrap">
+        <h3 id="results-title">账号概览</h3>
+        <span id="results-subtitle" class="results-subtitle"></span>
+      </div>
+      <span id="result-count" class="result-count"></span>
+    </div>
+
     <div id="content" aria-live="polite"></div>
-    <div id="pagination" class="pagination"><button id="prev" class="button button-quiet" type="button">上一页</button><span id="page"></span><button id="next" class="button button-quiet" type="button">下一页</button></div>
+
+    <div id="pagination" class="pagination" hidden>
+      <button id="prev" class="button button-quiet" type="button">上一页</button>
+      <span id="page"></span>
+      <button id="next" class="button button-quiet" type="button">下一页</button>
+    </div>
   </section>
 
   <dialog id="detail" aria-labelledby="detail-title">
-    <div class="dialog-head"><div><p class="section-kicker">数据详情</p><h2 id="detail-title">详情</h2></div><button id="close-detail" class="button button-quiet" type="button">关闭</button></div>
+    <div class="dialog-head">
+      <div>
+        <p class="section-kicker">数据详情</p>
+        <h2 id="detail-title">详情</h2>
+      </div>
+      <button id="close-detail" class="button button-quiet button-sm" type="button">关闭</button>
+    </div>
     <div id="detail-body" class="detail-body"></div>
   </dialog>
 </main>
 <script src="js/env.js"></script>
 <script src="js/config.js"></script>
 <script src="js/shared-navigation.js"></script>
-<script src="js/book-commerce.js"></script>
+<script src="js/book-commerce.js?v=20261126-ui"></script>
 </body>
 </html>

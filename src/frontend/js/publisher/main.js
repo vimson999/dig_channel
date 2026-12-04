@@ -628,9 +628,38 @@ async function handleTaskSubmit() {
         };
     }
 
-    if (document.getElementById('v_thumb_enabled')?.checked) {
+    const verticalStyle = document.getElementById('v_thumb_style')?.value || 'classic_blue';
+    const hasVerticalThumbContent = Boolean(
+        (document.getElementById('v_thumb_main')?.value || '').trim()
+        || (document.getElementById('v_thumb_sub')?.value || '').trim()
+        || document.getElementById('val-v-screenshot')?.value
+    );
+
+    if (
+        document.getElementById('v_video_enabled')?.checked
+        && document.getElementById('v_thumb_enabled')?.checked
+        && !payload.vertical_video.image_path
+        && verticalStyle === 'classic_blue'
+        && hasVerticalThumbContent
+        && elements.verticalCanvas
+    ) {
+        try {
+            refreshPreviews();
+            const blob = dataURLToBlob(elements.verticalCanvas.toDataURL('image/jpeg', 0.95));
+            const file = new File([blob], 'auto_v_bg.jpg', { type: 'image/jpeg' });
+            const uploadRes = await PublisherService.uploadFile(file);
+            if (uploadRes?.success && uploadRes.path) {
+                payload.vertical_video.image_path = uploadRes.path;
+            }
+        } catch (err) {
+            console.warn('Auto export classic vertical cover failed:', err);
+        }
+    }
+
+    if (document.getElementById('v_thumb_enabled')?.checked && !payload.vertical_video.image_path) {
         payload.vertical_thumbnail = {
             enabled: true,
+            style: verticalStyle,
             main_title: document.getElementById('v_thumb_main').value,
             sub_title: document.getElementById('v_thumb_sub').value,
             date_text: document.getElementById('v_thumb_date').value,
@@ -732,6 +761,7 @@ function refreshPreviews() {
         transform: state.transforms.video
     };
     const verticalConfig = {
+        style: document.getElementById('v_thumb_style')?.value || 'classic_blue',
         mainTitle: document.getElementById('v_thumb_main')?.value || "",
         subTitle: document.getElementById('v_thumb_sub')?.value || "",
         dateText: document.getElementById('v_thumb_date')?.value || ""

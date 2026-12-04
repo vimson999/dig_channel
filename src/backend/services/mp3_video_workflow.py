@@ -7,6 +7,8 @@ import math
 import mimetypes
 import os
 import re
+import socket
+import stat
 import subprocess
 import threading
 import time
@@ -270,6 +272,10 @@ INFOGRAPHIC_PROMPT = (
 
 class Mp3VideoWorkflowError(RuntimeError):
     pass
+
+
+class AudioSourceUnavailable(Mp3VideoWorkflowError):
+    """The worker cannot currently read the audio selected for this job."""
 
 
 class ChildTaskStillRunning(RuntimeError):
@@ -996,10 +1002,23 @@ def process_job(task_id: str, wait_hint: Optional[Dict[str, Any]] = None) -> boo
     audio = workflow.get("audio") if isinstance(workflow.get("audio"), dict) else {}
     task_key = task.id
     audio_path = _resolve_project_path(audio.get("path"))
-    if not audio_path or not audio_path.exists():
-        _mark_failed(task, f"音频文件不存在: {audio.get('path')}")
-        _queue_notification(task_key, "mp3_video_failed", f"音频文件不存在: {audio.get('path')}")
+    if not audio_path:
+        _mark_failed(task, "音频文件路径为空")
+        _queue_notification(task_key, "mp3_video_failed", "音频文件路径为空")
         return False
+    try:
+        audio_stat = audio_path.stat()
+    except OSError as exc:
+        raise AudioSourceUnavailable(
+            f"音频文件不存在: {audio.get('path')} "
+            f"(worker={socket.gethostname()} pid={os.getpid()} errno={exc.errno})"
+        ) from exc
+    if not stat.S_ISREG(audio_stat.st_mode) or audio_stat.st_size <= 0:
+        raise AudioSourceUnavailable(
+            f"音频文件不可用: {audio.get('path')} "
+            f"(worker={socket.gethostname()} pid={os.getpid()} "
+            f"mode={audio_stat.st_mode} bytes={audio_stat.st_size})"
+        )
 
     user_id = task.user_id or (task.params or {}).get("user_id")
     created_at = task.created_at or datetime.utcnow()

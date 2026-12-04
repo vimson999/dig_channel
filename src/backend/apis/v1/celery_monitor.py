@@ -925,9 +925,10 @@ def _purge_queue(queue_name):
 def _watchdog_services():
     raw = os.environ.get("CELERY_AUTO_HEAL_SERVICES")
     if raw:
-        if raw.strip().lower() == "all":
+        setting = raw.strip().lower()
+        if setting == "all":
             service_ids = list(SERVICES.keys())
-        elif raw.strip().lower() == "default":
+        elif setting == "default":
             service_ids = list(DEFAULT_WATCHDOG_SERVICES)
         else:
             service_ids = [item.strip() for item in raw.split(",") if item.strip()]

@@ -12,6 +12,12 @@ class ZsxqAnalysisFrontendContractTest(unittest.TestCase):
         self.assertIn('href="css/zsxq-lab.css', html)
         self.assertIn('data-analysis-kind="pdf"', html)
         self.assertIn('data-analysis-kind="audio"', html)
+        self.assertIn('data-analysis-kind="audio-pdf"', html)
+        self.assertIn('id="items-sort-select"', html)
+        self.assertIn('value="duration_desc"', html)
+        self.assertIn('value="duration_asc"', html)
+        self.assertIn('id="items-search-input"', html)
+        self.assertIn('id="items-status-filter"', html)
         self.assertIn('id="analysis-upload-form"', html)
         self.assertIn('id="analysis-history-list"', html)
         self.assertIn('id="analysis-keyword-cloud"', html)
@@ -81,6 +87,33 @@ class ZsxqAnalysisFrontendContractTest(unittest.TestCase):
         ).read_text()
         self.assertIn('"id": "zsxq-analysis"', script)
         self.assertIn('"href": "zsxq-analysis.html"', script)
+
+    def test_frontend_script_has_valid_javascript_syntax(self):
+        result = subprocess.run(
+            ["node", "--check", str(PROJECT_ROOT / "src/frontend/js/zsxq-analysis.js")],
+            cwd=PROJECT_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_frontend_supports_two_day_default_date_filter_and_single_roundtrip_cache(self):
+        html = (PROJECT_ROOT / "src/frontend/zsxq-analysis.html").read_text(
+            encoding="utf-8"
+        )
+        script = (
+            PROJECT_ROOT / "src/frontend/js/zsxq-analysis.js"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn('id="items-date-from"', html)
+        self.assertIn('id="items-date-to"', html)
+        self.assertIn('data-date-preset="2d"', html)
+        self.assertIn('data-date-preset="all"', html)
+        self.assertIn("applyDatePreset('2d'", script)
+        self.assertIn("include_latest", script)
+        self.assertIn("include_items=1", script)
+        self.assertIn("applyClientItemFilters", script)
 
 
 if __name__ == "__main__":

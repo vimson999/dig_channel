@@ -59,8 +59,8 @@ def check_redis_urls(entries=None, client_factory=None):
             client = client_factory(
                 url,
                 decode_responses=True,
-                socket_connect_timeout=3,
-                socket_timeout=3,
+                socket_connect_timeout=10,
+                socket_timeout=10,
                 health_check_interval=30,
             )
             if client.ping() is not True:

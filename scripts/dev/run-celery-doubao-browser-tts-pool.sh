@@ -92,7 +92,8 @@ for index in $(seq 1 "$COUNT"); do
                 -Q "$QUEUE_NAME" \
                 --hostname="doubao_browser_tts_${slot}@%h" \
                 --without-gossip \
-                --without-mingle <<'PY'
+                --without-mingle \
+                --without-heartbeat <<'PY'
 import os
 import sys
 

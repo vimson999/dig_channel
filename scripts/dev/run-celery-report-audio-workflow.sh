@@ -35,4 +35,4 @@ export TASK_ADMISSION_FEATURE_BACKLOG_LIMITS=${TASK_ADMISSION_FEATURE_BACKLOG_LI
 
 cd "$PROJECT_ROOT/src/backend"
 REPORT_AUDIO_WORKFLOW_CONCURRENCY=${REPORT_AUDIO_WORKFLOW_CONCURRENCY:-3}
-celery -A celery_config.celery_app worker --loglevel=info --concurrency="$REPORT_AUDIO_WORKFLOW_CONCURRENCY" -P threads -Q report_audio_workflow --hostname=report_audio_workflow@%h --without-gossip --without-mingle
+celery -A celery_config.celery_app worker --loglevel=info --concurrency="$REPORT_AUDIO_WORKFLOW_CONCURRENCY" -P threads -Q report_audio_workflow --hostname=report_audio_workflow@%h --without-gossip --without-mingle --without-heartbeat

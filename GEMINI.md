@@ -42,5 +42,12 @@ All runtime logs are stored in `/logs/` at the project root. Key files:
 
 When debugging a task (e.g., video synthesis), always check `celery_worker.log` first, then `app.log`. Do **not** grep the source tree for log output.
 
+## 6. Async Persistence & Remote DB Discipline
+
+Because PostgreSQL and remote Redis may sit behind Tailscale (`100.92.99.39`) with multi-second latency or PgBouncer `query_wait_timeout`:
+
+- **Async Large Writes**: Any endpoint accepting bulk payloads or multi-row snapshots (such as `/api/v1/zsxq-analysis/runs` and `/api/v1/zsxq-analysis/runs/push`) must **not** block HTTP requests on slow DB bulk inserts. Validate in memory, persist the local source artifact + readable snapshot cache (local SSD and/or local Redis `127.0.0.1:6379`) and durable queue entry, return promptly (`201`/`202`), and drain DB persistence asynchronously with idempotency and retry/backoff.
+- **Fast Reads & Auth Resilience**: Serve immutable read/detail payloads from local RAM / local Redis / local SSD caches first; coalesce filters/pagination in memory when cached; and ensure local dev auth bypass and read endpoints retry transient `OperationalError` and degrade gracefully to validated stale caches instead of failing static pages or UI loads with 500s.
+
 ---
 *Note: This document takes precedence over general instructions. If an automated task or agent identifies a violation of these rules, it must be corrected immediately before proceeding with feature development.*

@@ -102,6 +102,84 @@ def _schedule_zsxq_insights_warmup(app, *, register_apis, start_background_threa
     return schedule_default_overview_warmup(app)
 
 
+def _schedule_zsxq_analysis_background(app, *, register_apis, start_background_threads):
+    if not register_apis or not start_background_threads:
+        return False
+    import threading
+    from services.zsxq_analysis_service import start_zsxq_analysis_ingest_worker
+
+    def _warm_local_auth_and_runs():
+        try:
+            with app.app_context():
+                try:
+                    from utils.auth_utils import warm_local_bypass_user_cache
+                    from apis.v1.book_commerce import warm_book_commerce_availability
+                    from services.codex_pdf_analysis_service import (
+                        get_codex_pdf_analysis_detail,
+                        list_codex_pdf_analysis_runs,
+                    )
+                    from services.zsxq_analysis_service import (
+                        build_analysis_run_detail,
+                        get_analysis_run,
+                        get_cached_analysis_run_detail,
+                        list_analysis_runs,
+                    )
+
+                    admin = warm_local_bypass_user_cache()
+                    try:
+                        warm_book_commerce_availability()
+                    except Exception:
+                        pass
+                    if admin is not None:
+                        for kind in ("audio-pdf", "pdf", "audio"):
+                            try:
+                                rows, _total = list_analysis_runs(
+                                    user_id=admin.id,
+                                    kind=kind,
+                                    page=1,
+                                    per_page=20,
+                                    force_refresh=True,
+                                )
+                                if rows:
+                                    latest_id = rows[0]["id"]
+                                    if get_cached_analysis_run_detail(
+                                        user_id=admin.id,
+                                        run_id=latest_id,
+                                        kind=kind,
+                                        analysis_version=rows[0].get("analysis_version"),
+                                        include_items=True,
+                                    ) is None:
+                                        run_obj = get_analysis_run(user_id=admin.id, run_id=latest_id)
+                                        if run_obj is not None:
+                                            build_analysis_run_detail(run_obj, include_items=True)
+                            except Exception:
+                                pass
+                        try:
+                            codex_rows, _codex_total = list_codex_pdf_analysis_runs(
+                                admin.id,
+                                page=1,
+                                per_page=20,
+                                force_refresh=True,
+                            )
+                            for codex_row in codex_rows[:5]:
+                                get_codex_pdf_analysis_detail(admin.id, codex_row["id"])
+                        except Exception:
+                            pass
+                finally:
+                    from services.runtime_guard import release_db_session_quietly
+
+                    release_db_session_quietly()
+        except Exception:
+            pass
+
+    threading.Thread(
+        target=_warm_local_auth_and_runs,
+        name="local-auth-bypass-warmup",
+        daemon=True,
+    ).start()
+    return start_zsxq_analysis_ingest_worker(app)
+
+
 def create_app(config_class=Config, *, register_apis=True):
     """应用工厂函数
     
@@ -275,6 +353,15 @@ def create_app(config_class=Config, *, register_apis=True):
             from utils.zsxq_history_auth import is_valid_service_request
             if is_valid_service_request():
                 return None
+        if request.method == 'POST' and path == '/api/v1/zsxq-analysis/runs/push':
+            from utils.auth_utils import get_current_user
+            if get_current_user() is None:
+                from utils.zsxq_history_auth import ANALYSIS_PUSH_ENDPOINT_PATH, ANALYSIS_WRITE_SCOPE, is_valid_service_request
+                if is_valid_service_request(
+                    required_scope=ANALYSIS_WRITE_SCOPE,
+                    expected_path=ANALYSIS_PUSH_ENDPOINT_PATH,
+                ):
+                    return None
         if path == '/api/v1/contact-messages':
             from utils.contact_api_auth import is_valid_contact_request
             if is_valid_contact_request():
@@ -312,6 +399,11 @@ def create_app(config_class=Config, *, register_apis=True):
         g.current_user = current_user
 
     _schedule_zsxq_insights_warmup(
+        app,
+        register_apis=register_apis,
+        start_background_threads=start_background_threads,
+    )
+    _schedule_zsxq_analysis_background(
         app,
         register_apis=register_apis,
         start_background_threads=start_background_threads,

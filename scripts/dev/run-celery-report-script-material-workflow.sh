@@ -34,4 +34,4 @@ export TASK_ADMISSION_FEATURE_LIMITS=${TASK_ADMISSION_FEATURE_LIMITS:-publisher=
 export TASK_ADMISSION_FEATURE_BACKLOG_LIMITS=${TASK_ADMISSION_FEATURE_BACKLOG_LIMITS:-publisher=12,report_audio_workflow=10,report_pdf_audio_workflow=10,report_script_material_workflow=50,report_top10_workflow=5,mp3_video_workflow=5,content_pdf_clean=10,content_audio_clean=5,zsxq_clean_output_publish=5}
 
 cd "$PROJECT_ROOT/src/backend"
-celery -A celery_config.celery_app worker --loglevel=info --concurrency=2 -P threads -Q report_script_material_workflow --hostname=report_script_material_workflow@%h --without-gossip --without-mingle
+celery -A celery_config.celery_app worker --loglevel=info --concurrency=2 -P threads -Q report_script_material_workflow --hostname=report_script_material_workflow@%h --without-gossip --without-mingle --without-heartbeat
