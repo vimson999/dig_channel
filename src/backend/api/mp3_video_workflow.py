@@ -522,6 +522,13 @@ def create_job(current_user):
         render_mode = "full_video"
     if render_mode not in {"keyframes", "full_video"}:
         return jsonify({"success": False, "message": "render_mode 只能是 keyframes 或 full_video"}), 400
+    allowed_video_roles = ("xiaojunjun_landscape", "ciketc_vertical", "wsj_4_3")
+    video_roles = data.get("video_roles", list(allowed_video_roles))
+    if (not isinstance(video_roles, list) or not video_roles
+            or any(not isinstance(role, str) for role in video_roles)
+            or len(set(video_roles)) != len(video_roles)
+            or any(role not in allowed_video_roles for role in video_roles)):
+        return jsonify({"success": False, "message": "请至少选择一种有效视频，且不要重复选择"}), 400
     generate_subtitles_value = False
     for key in ("generate_subtitles", "subtitles_enabled", "enable_subtitles"):
         if key in data:
@@ -582,6 +589,7 @@ def create_job(current_user):
                 "audio_asset_id": audio_asset_id,
                 "input_source": source_mode,
                 "render_mode": render_mode,
+                "video_roles": video_roles,
                 "generate_subtitles": generate_subtitles,
                 "audio": audio,
                 "gemini_url": gemini_url,
@@ -598,6 +606,7 @@ def create_job(current_user):
             "audio": audio,
             "input_source": source_mode,
             "render_mode": render_mode,
+            "video_roles": video_roles,
             "generate_subtitles": generate_subtitles,
             "direct_ds_response_chars": len(ds_response_text) if source_mode == "ds_response" else 0,
             "source_feature": source_feature,
@@ -2223,6 +2232,7 @@ def _job_payload(task, include_raw=False, *, bilibili_uploads=_JOB_PAYLOAD_BILIB
             "audio": request_payload.get("audio") or result.get("audio"),
             "input_source": request_payload.get("input_source") or result.get("input_source"),
             "render_mode": request_payload.get("render_mode") or result.get("render_mode"),
+            "video_roles": request_payload.get("video_roles") or result.get("video_roles") or list(DEFAULT_VIDEO_SPEEDS),
             "generate_subtitles": _truthy(request_payload.get("generate_subtitles", result.get("generate_subtitles")), default=False),
             "gemini_url": request_payload.get("gemini_url"),
             "transcript_chars": len(str(request_payload.get("transcript_text") or "")) if request_payload.get("input_source") == "ima_transcript" else 0,
@@ -2231,6 +2241,7 @@ def _job_payload(task, include_raw=False, *, bilibili_uploads=_JOB_PAYLOAD_BILIB
         },
         "input_source": result.get("input_source") or request_payload.get("input_source") or "gemini_audio",
         "render_mode": result.get("render_mode") or request_payload.get("render_mode") or "full_video",
+        "video_roles": result.get("video_roles") or request_payload.get("video_roles") or list(DEFAULT_VIDEO_SPEEDS),
         "generate_subtitles": _truthy(result.get("generate_subtitles", request_payload.get("generate_subtitles")), default=False),
         "audio": result.get("audio") or request_payload.get("audio"),
         "gemini": result.get("gemini"),
@@ -2441,8 +2452,10 @@ def _prepare_keyframe_job_for_full_video(task, payload=None):
     ))
     if render_mode != "keyframes" and not has_keyframes:
         return False, "当前任务不是关键帧预览任务，不能用这个入口续跑完整视频"
-    if all(_video_file_ready(_video_output_path(_video_by_key_from_result(result, key))) for key in ("landscape", "vertical", "wsj")):
-        return False, "当前任务已完成三组视频，无需续跑"
+    selected_roles = workflow.get("video_roles") or list(DEFAULT_VIDEO_SPEEDS)
+    route_keys = {"xiaojunjun_landscape": "landscape", "ciketc_vertical": "vertical", "wsj_4_3": "wsj"}
+    if all(_video_file_ready(_video_output_path(_video_by_key_from_result(result, route_keys[role]))) for role in selected_roles):
+        return False, "当前任务已完成所选视频，无需续跑"
 
     ok, message, audio_range = _apply_continue_audio_range_override(result, workflow, payload)
     if not ok:

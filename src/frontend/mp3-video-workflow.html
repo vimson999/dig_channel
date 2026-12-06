@@ -123,6 +123,14 @@
                         </select>
                         <p class="mt-1 text-xs text-slate-500">默认先检查并可重做封皮；确认后到任务详情页手动投递完整视频。</p>
                     </label>
+                    <fieldset class="mt-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5">
+                        <legend class="px-1 text-xs font-bold text-slate-500">生成的视频（默认全选）</legend>
+                        <div class="mt-1 flex flex-wrap gap-x-5 gap-y-2 text-sm font-bold text-slate-800">
+                            <label><input name="video-role" type="checkbox" value="xiaojunjun_landscape" checked class="mr-1.5 rounded border-slate-300">小君君横屏</label>
+                            <label><input name="video-role" type="checkbox" value="ciketc_vertical" checked class="mr-1.5 rounded border-slate-300">此刻此声竖屏</label>
+                            <label><input name="video-role" type="checkbox" value="wsj_4_3" checked class="mr-1.5 rounded border-slate-300">WSJ 4:3</label>
+                        </div>
+                    </fieldset>
                     <label class="mt-4 flex items-start gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5">
                         <input id="generate-subtitles-checkbox" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-500">
                         <span>
@@ -213,6 +221,6 @@
     <script src="js/env.js"></script>
     <script src="js/shared-navigation.js?v=20261004-navigation-2"></script>
     <script src="js/download-count-highlight.js?v=20260702"></script>
-    <script src="js/mp3-video-workflow.js?v=20261201-mp3-list-export"></script>
+    <script src="js/mp3-video-workflow.js?v=20261206-video-role-selection"></script>
 </body>
 </html>

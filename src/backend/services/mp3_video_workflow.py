@@ -998,6 +998,7 @@ def process_job(task_id: str, wait_hint: Optional[Dict[str, Any]] = None) -> boo
         return True
 
     workflow = task.params.get(FEATURE_NAME) or {}
+    selected_video_roles = set(workflow.get("video_roles") or DEFAULT_VIDEO_SPEEDS)
     generate_subtitles = _workflow_generate_subtitles(workflow, task.result)
     audio = workflow.get("audio") if isinstance(workflow.get("audio"), dict) else {}
     task_key = task.id
@@ -1023,7 +1024,7 @@ def process_job(task_id: str, wait_hint: Optional[Dict[str, Any]] = None) -> boo
     user_id = task.user_id or (task.params or {}).get("user_id")
     created_at = task.created_at or datetime.utcnow()
     _start_task(task)
-    _update_result(task_key, {"generate_subtitles": generate_subtitles})
+    _update_result(task_key, {"generate_subtitles": generate_subtitles, "video_roles": list(workflow.get("video_roles") or DEFAULT_VIDEO_SPEEDS)})
     _queue_notification(task_key, "mp3_video_started", "MP3 视频编排已启动")
 
     try:
@@ -1322,120 +1323,132 @@ def process_job(task_id: str, wait_hint: Optional[Dict[str, Any]] = None) -> boo
             existing,
         )
         force_video_regenerate = force_video_regenerate_at is not None
-        landscape_summary, landscape_task = _reusable_video_summary(
-            existing,
-            "landscape_video",
-            parent_id=task_key,
-            generate_subtitles=generate_subtitles,
-            audio_signature=audio_signatures["xiaojunjun_landscape"],
-            created_not_before=force_video_regenerate_at,
-        )
-        if landscape_summary:
-            landscape_child_summary = _task_public_summary(landscape_task) if landscape_task else None
-            _emit(task_key, "landscape_video_reused", 90, "复用已完成的小君君横屏视频")
-            if landscape_child_summary:
-                _record_child(task_key, "landscape_video", landscape_child_summary)
-            _update_result(task_key, {"landscape_video": landscape_summary})
-        else:
-            landscape_task = _active_child_from_result(
+        if "xiaojunjun_landscape" in selected_video_roles:
+            landscape_summary, landscape_task = _reusable_video_summary(
                 existing,
                 "landscape_video",
+                parent_id=task_key,
                 generate_subtitles=generate_subtitles,
                 audio_signature=audio_signatures["xiaojunjun_landscape"],
                 created_not_before=force_video_regenerate_at,
             )
-            if landscape_task:
-                landscape_task_key = str(landscape_task.id)
-                _sync_publisher_video_task_title(landscape_task, _publisher_video_title(plan, role="xiaojunjun_landscape"))
-                landscape_child_summary = _task_public_summary(landscape_task)
-                _emit(task_key, "landscape_video_wait_existing", 80, "继续等待已提交的小君君横屏视频")
-                _record_child(task_key, "landscape_video", landscape_child_summary)
+            if landscape_summary:
+                landscape_child_summary = _task_public_summary(landscape_task) if landscape_task else None
+                _emit(task_key, "landscape_video_reused", 90, "复用已完成的小君君横屏视频")
+                if landscape_child_summary:
+                    _record_child(task_key, "landscape_video", landscape_child_summary)
+                _update_result(task_key, {"landscape_video": landscape_summary})
             else:
-                _raise_if_parent_canceled(task_key)
-                _emit(task_key, "submit_landscape_video", 78, "提交小君君横屏视频合成任务")
-                landscape_task = create_publisher_video_task(
-                    parent_id=task_key,
-                    user_id=user_id,
-                    audio=audio,
-                    plan=plan,
-                    image_path=artifacts["xiaojunjun_background"]["path"],
-                    role="xiaojunjun_landscape",
-                    aspect_ratio="16:9",
+                landscape_task = _active_child_from_result(
+                    existing,
+                    "landscape_video",
                     generate_subtitles=generate_subtitles,
-                    force_new=force_video_regenerate,
+                    audio_signature=audio_signatures["xiaojunjun_landscape"],
                     created_not_before=force_video_regenerate_at,
                 )
-                landscape_task_key = str(landscape_task.id)
-                _record_child(task_key, "landscape_video", _task_public_summary(landscape_task))
-                _queue_notification(task_key, "mp3_video_landscape_submitted", "小君君横屏视频合成任务已提交")
-            landscape_task = _wait_child(task_key, landscape_task_key, "landscape_video", start_progress=80, end_progress=90)
-            if landscape_task.status != "completed":
-                raise RuntimeError(f"横屏视频子任务失败: {landscape_task.error_message or (landscape_task.result or {}).get('error')}")
-            landscape_summary = _publisher_result_summary(landscape_task)
+                if landscape_task:
+                    landscape_task_key = str(landscape_task.id)
+                    _sync_publisher_video_task_title(landscape_task, _publisher_video_title(plan, role="xiaojunjun_landscape"))
+                    landscape_child_summary = _task_public_summary(landscape_task)
+                    _emit(task_key, "landscape_video_wait_existing", 80, "继续等待已提交的小君君横屏视频")
+                    _record_child(task_key, "landscape_video", landscape_child_summary)
+                else:
+                    _raise_if_parent_canceled(task_key)
+                    _emit(task_key, "submit_landscape_video", 78, "提交小君君横屏视频合成任务")
+                    landscape_task = create_publisher_video_task(
+                        parent_id=task_key,
+                        user_id=user_id,
+                        audio=audio,
+                        plan=plan,
+                        image_path=artifacts["xiaojunjun_background"]["path"],
+                        role="xiaojunjun_landscape",
+                        aspect_ratio="16:9",
+                        generate_subtitles=generate_subtitles,
+                        force_new=force_video_regenerate,
+                        created_not_before=force_video_regenerate_at,
+                    )
+                    landscape_task_key = str(landscape_task.id)
+                    _record_child(task_key, "landscape_video", _task_public_summary(landscape_task))
+                    _queue_notification(task_key, "mp3_video_landscape_submitted", "小君君横屏视频合成任务已提交")
+                landscape_task = _wait_child(task_key, landscape_task_key, "landscape_video", start_progress=80, end_progress=90)
+                if landscape_task.status != "completed":
+                    raise RuntimeError(f"横屏视频子任务失败: {landscape_task.error_message or (landscape_task.result or {}).get('error')}")
+                landscape_summary = _publisher_result_summary(landscape_task)
+                _update_result(task_key, {"landscape_video": landscape_summary})
+            _queue_notification(task_key, "mp3_video_landscape_completed", "小君君横屏视频已完成")
+        else:
+            landscape_summary = {"status": "skipped", "reason": "not_selected"}
             _update_result(task_key, {"landscape_video": landscape_summary})
-        _queue_notification(task_key, "mp3_video_landscape_completed", "小君君横屏视频已完成")
 
         _raise_if_parent_canceled(task_key)
         existing = _fresh_result(task_key)
-        vertical_summary, vertical_task = _reusable_video_summary(
-            existing,
-            "vertical_video",
-            parent_id=task_key,
-            generate_subtitles=generate_subtitles,
-            audio_signature=audio_signatures["ciketc_vertical"],
-            created_not_before=force_video_regenerate_at,
-        )
-        if vertical_summary:
-            vertical_child_summary = _task_public_summary(vertical_task) if vertical_task else None
-            _emit(task_key, "vertical_video_reused", 99, "复用已完成的此刻此声竖屏视频")
-            if vertical_child_summary:
-                _record_child(task_key, "vertical_video", vertical_child_summary)
-            _update_result(task_key, {"vertical_video": vertical_summary})
-        else:
-            vertical_task = _active_child_from_result(
+        if "ciketc_vertical" in selected_video_roles:
+            vertical_summary, vertical_task = _reusable_video_summary(
                 existing,
                 "vertical_video",
+                parent_id=task_key,
                 generate_subtitles=generate_subtitles,
                 audio_signature=audio_signatures["ciketc_vertical"],
                 created_not_before=force_video_regenerate_at,
             )
-            if vertical_task:
-                vertical_task_key = str(vertical_task.id)
-                _sync_publisher_video_task_title(vertical_task, _publisher_video_title(plan, role="ciketc_vertical"))
-                vertical_child_summary = _task_public_summary(vertical_task)
-                _emit(task_key, "vertical_video_wait_existing", 92, "继续等待已提交的此刻此声竖屏视频")
-                _record_child(task_key, "vertical_video", vertical_child_summary)
+            if vertical_summary:
+                vertical_child_summary = _task_public_summary(vertical_task) if vertical_task else None
+                _emit(task_key, "vertical_video_reused", 99, "复用已完成的此刻此声竖屏视频")
+                if vertical_child_summary:
+                    _record_child(task_key, "vertical_video", vertical_child_summary)
+                _update_result(task_key, {"vertical_video": vertical_summary})
             else:
-                _raise_if_parent_canceled(task_key)
-                _emit(task_key, "submit_vertical_video", 91, "提交此刻此声竖屏视频合成任务")
-                vertical_task = create_publisher_video_task(
-                    parent_id=task_key,
-                    user_id=user_id,
-                    audio=audio,
-                    plan=plan,
-                    image_path=artifacts["audio_background"]["path"],
-                    role="ciketc_vertical",
-                    aspect_ratio="9:16",
+                vertical_task = _active_child_from_result(
+                    existing,
+                    "vertical_video",
                     generate_subtitles=generate_subtitles,
-                    force_new=force_video_regenerate,
+                    audio_signature=audio_signatures["ciketc_vertical"],
                     created_not_before=force_video_regenerate_at,
                 )
-                vertical_task_key = str(vertical_task.id)
-                _record_child(task_key, "vertical_video", _task_public_summary(vertical_task))
-                _queue_notification(task_key, "mp3_video_vertical_submitted", "此刻此声竖屏视频合成任务已提交")
-            vertical_task = _wait_child(task_key, vertical_task_key, "vertical_video", start_progress=92, end_progress=99)
-            if vertical_task.status != "completed":
-                raise RuntimeError(f"竖屏视频子任务失败: {vertical_task.error_message or (vertical_task.result or {}).get('error')}")
-            vertical_summary = _publisher_result_summary(vertical_task)
+                if vertical_task:
+                    vertical_task_key = str(vertical_task.id)
+                    _sync_publisher_video_task_title(vertical_task, _publisher_video_title(plan, role="ciketc_vertical"))
+                    vertical_child_summary = _task_public_summary(vertical_task)
+                    _emit(task_key, "vertical_video_wait_existing", 92, "继续等待已提交的此刻此声竖屏视频")
+                    _record_child(task_key, "vertical_video", vertical_child_summary)
+                else:
+                    _raise_if_parent_canceled(task_key)
+                    _emit(task_key, "submit_vertical_video", 91, "提交此刻此声竖屏视频合成任务")
+                    vertical_task = create_publisher_video_task(
+                        parent_id=task_key,
+                        user_id=user_id,
+                        audio=audio,
+                        plan=plan,
+                        image_path=artifacts["audio_background"]["path"],
+                        role="ciketc_vertical",
+                        aspect_ratio="9:16",
+                        generate_subtitles=generate_subtitles,
+                        force_new=force_video_regenerate,
+                        created_not_before=force_video_regenerate_at,
+                    )
+                    vertical_task_key = str(vertical_task.id)
+                    _record_child(task_key, "vertical_video", _task_public_summary(vertical_task))
+                    _queue_notification(task_key, "mp3_video_vertical_submitted", "此刻此声竖屏视频合成任务已提交")
+                vertical_task = _wait_child(task_key, vertical_task_key, "vertical_video", start_progress=92, end_progress=99)
+                if vertical_task.status != "completed":
+                    raise RuntimeError(f"竖屏视频子任务失败: {vertical_task.error_message or (vertical_task.result or {}).get('error')}")
+                vertical_summary = _publisher_result_summary(vertical_task)
+                _update_result(task_key, {"vertical_video": vertical_summary})
+            _queue_notification(task_key, "mp3_video_vertical_completed", "此刻此声竖屏视频已完成")
+        else:
+            vertical_summary = {"status": "skipped", "reason": "not_selected"}
             _update_result(task_key, {"vertical_video": vertical_summary})
-        _queue_notification(task_key, "mp3_video_vertical_completed", "此刻此声竖屏视频已完成")
 
         _raise_if_parent_canceled(task_key)
-        wsj_summary = _run_wsj_video(
-            task_key, user_id=user_id, audio=audio, plan=plan, cover=wsj_cover,
-            generate_subtitles=generate_subtitles, audio_signature=audio_signatures["wsj_4_3"],
-            force_video_regenerate_at=force_video_regenerate_at,
-        )
+        if "wsj_4_3" in selected_video_roles:
+            wsj_summary = _run_wsj_video(
+                task_key, user_id=user_id, audio=audio, plan=plan, cover=wsj_cover,
+                generate_subtitles=generate_subtitles, audio_signature=audio_signatures["wsj_4_3"],
+                force_video_regenerate_at=force_video_regenerate_at,
+            )
+        else:
+            wsj_summary = {"status": "skipped", "reason": "not_selected"}
+            _update_result(task_key, {"wsj_video": wsj_summary})
         _raise_if_parent_canceled(task_key)
         output_path = storage_path_for_job(task_key, created_at)
         fresh = _load_task(task_key, *TASK_STATUS_COLUMNS)
@@ -1471,7 +1484,7 @@ def process_job(task_id: str, wait_hint: Optional[Dict[str, Any]] = None) -> boo
         flag_modified(fresh, "result")
         db.session.commit()
         _replace_cached_workflow_result(task_key, final_result)
-        _queue_notification(task_key, "mp3_video_completed", "MP3 视频编排完成，三组视频均已生成")
+        _queue_notification(task_key, "mp3_video_completed", "MP3 视频编排完成，所选视频均已生成")
         return True
     except ParentTaskCanceled:
         logger.info("MP3 video workflow stopped because parent task is canceled: %s", task_id)

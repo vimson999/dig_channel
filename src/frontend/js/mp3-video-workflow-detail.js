@@ -757,12 +757,17 @@ class Mp3VideoWorkflowDetailPage {
         const mode = String(job?.render_mode || job?.request?.render_mode || '').toLowerCase();
         const hasKeyframes = Object.keys(job?.keyframes || {}).length > 0
             || Object.keys(job?.artifacts || {}).some((key) => key.startsWith('keyframe_'));
-        const hasLandscape = Boolean(job?.download_landscape_video_url);
-        const hasVertical = Boolean(job?.download_vertical_video_url);
+        const selectedRoles = job?.video_roles || job?.request?.video_roles || job?.raw_result?.video_roles
+            || ['xiaojunjun_landscape', 'ciketc_vertical', 'wsj_4_3'];
+        const routeUrls = {
+            xiaojunjun_landscape: job?.download_landscape_video_url,
+            ciketc_vertical: job?.download_vertical_video_url,
+            wsj_4_3: job?.download_wsj_video_url,
+        };
         return ['succeeded', 'completed'].includes(status)
             && mode === 'keyframes'
             && hasKeyframes
-            && !(hasLandscape && hasVertical && job?.download_wsj_video_url);
+            && !selectedRoles.every((role) => Boolean(routeUrls[role]));
     }
 
     canRegenerateVideos(job) {
@@ -1696,7 +1701,11 @@ class Mp3VideoWorkflowDetailPage {
             return;
         }
         const rangeLabel = `${this.formatDuration(payload.start_seconds)} - ${payload.end_seconds === null ? '自动' : this.formatDuration(payload.end_seconds)}`;
-        if (!window.confirm(`确认关键帧效果可以，继续生成三组完整视频？\n本次音频截取：${rangeLabel}\n已有 DS、封皮、背景和关键帧会复用。`)) return;
+        const roleNames = { xiaojunjun_landscape: '小君君横屏', ciketc_vertical: '此刻此声竖屏', wsj_4_3: 'WSJ 4:3' };
+        const selectedRoles = this.job?.video_roles || this.job?.request?.video_roles || this.job?.raw_result?.video_roles
+            || Object.keys(roleNames);
+        const selectedText = selectedRoles.map((role) => roleNames[role]).filter(Boolean).join('、');
+        if (!window.confirm(`确认关键帧效果可以，继续生成${selectedText}视频？\n本次音频截取：${rangeLabel}\n已有 DS、封皮、背景和关键帧会复用。`)) return;
         const originalHtml = button?.innerHTML || '';
         try {
             if (button) {

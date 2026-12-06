@@ -50,6 +50,7 @@ class Mp3VideoWorkflowPage {
             selectedAudioPlayer: document.getElementById('selected-audio-player'),
             inputSourceSelect: document.getElementById('input-source-select'),
             renderModeSelect: document.getElementById('render-mode-select'),
+            videoRoleCheckboxes: [...document.querySelectorAll('input[name="video-role"]')],
             generateSubtitlesCheckbox: document.getElementById('generate-subtitles-checkbox'),
             geminiConfigPanel: document.getElementById('gemini-config-panel'),
             geminiUrlInput: document.getElementById('gemini-url-input'),
@@ -680,6 +681,11 @@ class Mp3VideoWorkflowPage {
         }
         const inputSource = this.currentInputSource();
         const renderMode = this.currentRenderMode();
+        const videoRoles = this.els.videoRoleCheckboxes.filter((input) => input.checked).map((input) => input.value);
+        if (!videoRoles.length) {
+            this.setNotice('请至少选择一种视频。', 'warning');
+            return;
+        }
         const generateSubtitles = this.currentGenerateSubtitles();
         const transcriptText = this.els.transcriptTextInput?.value.trim() || '';
         const dsResponseText = this.els.dsResponseInput?.value.trim() || '';
@@ -697,6 +703,7 @@ class Mp3VideoWorkflowPage {
             const payload = {
                 input_source: inputSource,
                 render_mode: renderMode,
+                video_roles: videoRoles,
                 generate_subtitles: generateSubtitles,
                 gemini_url: this.els.geminiUrlInput.value.trim(),
                 image_prompt: this.els.imagePromptInput.value.trim(),
