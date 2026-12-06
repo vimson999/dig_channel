@@ -21,8 +21,8 @@ CELERY_AUTO_HEAL_ENABLED=true
 # 是否发送邮件通知
 CELERY_AUTO_HEAL_NOTIFY_ENABLED=true
 
-# 默认监控知识星球链路，也可以自行配置
-CELERY_AUTO_HEAL_SERVICES=zsxq_workflow,zsxq_sync,content_pipeline,zsxq_publish
+# 默认监控最近持续有任务的队列；all 可恢复监控所有已注册队列
+CELERY_AUTO_HEAL_SERVICES=default
 
 # 连续几次检测到异常后才重启
 CELERY_AUTO_HEAL_CONFIRMATIONS=3

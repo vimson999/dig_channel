@@ -21,7 +21,7 @@ Redis local / cloud switchable mode (per-machine, PostgreSQL untouched):
 Host reboot recovery:
 
 - `./scripts/dev/check-boot-runtime-dependencies.py` 在主机启动后对所有 PostgreSQL / Redis 端点执行认证后的 `SELECT 1` 与 `PING` 协议级 readiness 探测；若存在非回环私网端点（如 Tailscale `100.92.99.39`）还会验证 Tailscale 在线且路由走 `utun*`（拒绝 `198.18.0.1` 代理 TUN），纯回环 SSH 隧道 / 本地 Redis 模式自动跳过无意义的 `utun*` 校验；任一条件失败即返回 3，且不输出凭据
-- `./scripts/dev/start-dev-stack-after-boot.sh` 等待上述依赖，通过后启动 PgBouncer、执行不可中断任务安全门，再以前台方式启动后端；后端继续按既有 bootstrap 补齐 17 类 worker、Watchdog 和 scheduler。健康后端已存在时脚本幂等退出
+- `./scripts/dev/start-dev-stack-after-boot.sh` 等待上述依赖，通过后启动 PgBouncer、执行不可中断任务安全门，再以前台方式启动后端；后端按默认清单补齐 7 类 worker、Watchdog 和 scheduler。健康后端已存在时脚本幂等退出
 - [`../../docs/operations/com.dig-ytb.dev-stack.plist.example`](../../docs/operations/com.dig-ytb.dev-stack.plist.example) 是可审计的 LaunchAgent 模板。它属于主机登录配置，必须人工复制到 `~/Library/LaunchAgents/com.dig-ytb.dev-stack.plist` 并用 `launchctl bootstrap gui/$(id -u) ...` 启用；自动巡检不得无人值守安装
 
 For ZSXQ scheduler lifecycle:
@@ -70,6 +70,6 @@ Backend startup bootstrap:
 - 默认 `LOCAL_PGBOUNCER_ENABLED=1`，`run-backend.sh` 会确保本地 PgBouncer 启动；真实直连库地址保存到 `.env` 的 `DIRECT_DATABASE_URL`，应用侧 `DATABASE_URL` 指向 `127.0.0.1:6432`
 - 临时强制重启托管进程：`BACKEND_PROCESS_BOOTSTRAP_MODE=restart ./scripts/dev/run-backend.sh`
 - 临时关闭自动恢复：`BACKEND_PROCESS_BOOTSTRAP_ENABLED=0 ./scripts/dev/run-backend.sh`
-- 默认托管队列是 `all`，watchdog 默认跟随 `BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES`；默认启动知识星球系统同步、内容历史清理、B站充电人数采集、B站情报每小时同步、YouTube 频道每日同步和最近 3 天视频每日同步计划。可用 `BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES`、`CELERY_AUTO_HEAL_SERVICES` 和 `BACKEND_PROCESS_BOOTSTRAP_SCHEDULERS` 指定逗号分隔的服务列表，设为 `none` 可临时禁用 scheduler 自启动
+- 默认托管队列是 `render,platform_upload,cloud_tts,mp3_video_workflow,zsxq_publish,content_pipeline,workflow_notify`；watchdog 守护其中除 `workflow_notify` 以外的 6 个队列。其余队列仍可在监控页手动启动，`all` 可恢复全部已注册队列。默认启动知识星球系统同步、内容历史清理、B站充电人数采集、B站情报每小时同步、YouTube 频道每日同步和最近 3 天视频每日同步计划。可用 `BACKEND_PROCESS_BOOTSTRAP_CELERY_SERVICES`、`CELERY_AUTO_HEAL_SERVICES` 和 `BACKEND_PROCESS_BOOTSTRAP_SCHEDULERS` 指定逗号分隔的服务列表，设为 `none` 可临时禁用 scheduler 自启动
 
 - `./scripts/dev/run-celery-book-commerce.sh` 启动图书带货分析专用队列（并发 1）；仅在完成数据库迁移并启用功能后启动。

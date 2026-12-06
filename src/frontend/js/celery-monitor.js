@@ -339,7 +339,7 @@ async function runAction(serviceId, action) {
 async function restartAll() {
     if (isActionBusy()) return;
     const ok = window.confirm(
-        '确认重启未暂停的 Celery Worker、Celery Watchdog，以及当前正在运行的 scheduler？已暂停的 Worker 会跳过。\n\n' +
+        '确认重启默认托管且未暂停的 Celery Worker、Celery Watchdog，以及当前正在运行的 scheduler？已暂停的 Worker 会跳过。\n\n' +
         '正在执行中的任务可能会被中断，尚未被 worker 取走的队列消息会保留。'
     );
     if (!ok) return;
@@ -349,7 +349,7 @@ async function restartAll() {
     state.busyWatchdogAction = null;
     render();
     try {
-        setNotice('正在重启全部 Celery 和 scheduler...', 'muted');
+        setNotice('正在重启托管 Celery 和 scheduler...', 'muted');
         const data = await apiFetch('/celery/restart-all', {
             method: 'POST',
             body: JSON.stringify({}),
@@ -444,7 +444,7 @@ function renderGlobalControls() {
     els.restartAllBtn.disabled = busy || !state.services.length || Boolean(state.statusError);
     els.restartAllBtn.innerHTML = state.busyRestartAll
         ? '<i class="fas fa-spinner fa-spin mr-2" aria-hidden="true"></i>重启中'
-        : '<i class="fas fa-power-off mr-2" aria-hidden="true"></i>重启全部';
+        : '<i class="fas fa-power-off mr-2" aria-hidden="true"></i>重启托管服务';
     els.refreshBtn.disabled = busy || state.refreshing;
     els.refreshBtn.innerHTML = state.refreshing
         ? '<i class="fas fa-spinner fa-spin mr-2" aria-hidden="true"></i>刷新中'
