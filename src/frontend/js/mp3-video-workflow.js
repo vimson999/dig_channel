@@ -1210,7 +1210,7 @@ class Mp3VideoWorkflowPage {
                         <div class="mt-1 line-clamp-1 text-xs font-bold text-slate-600" title="${this.escapeAttr(audioLine)}">
                             <i class="fas fa-music mr-1 text-slate-400"></i>${this.escape(audioLine || '原始 MP3：未记录')}
                         </div>
-                        <div class="mt-1 text-xs text-slate-400">${this.escape(job.created_at || '')}</div>
+                        ${job.created_at ? `<div class="mt-1 text-xs text-slate-400">投递时间：${this.escape(this.formatDateTime(job.created_at, { includeYear: true, timeZone: 'Asia/Shanghai' }))}（北京时间）</div>` : ''}
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
                         <span class="rounded-full px-2.5 py-1 text-xs font-bold ${status.className}">${status.label}</span>
@@ -1568,19 +1568,21 @@ class Mp3VideoWorkflowPage {
         return `${this.apiRoot()}${path}`;
     }
 
-    formatDateTime(value) {
+    formatDateTime(value, { includeYear = false, timeZone } = {}) {
         if (!value) return '';
         const date = new Date(value);
         if (Number.isNaN(date.getTime())) return '';
         const parts = new Intl.DateTimeFormat('zh-CN', {
+            ...(includeYear ? { year: 'numeric' } : {}),
             month: '2-digit',
             day: '2-digit',
             hour: '2-digit',
             minute: '2-digit',
             hour12: false,
+            ...(timeZone ? { timeZone } : {}),
         }).formatToParts(date);
         const pick = (type) => parts.find((part) => part.type === type)?.value || '';
-        return `${pick('month')}-${pick('day')} ${pick('hour')}:${pick('minute')}`;
+        return `${includeYear ? `${pick('year')}-` : ''}${pick('month')}-${pick('day')} ${pick('hour')}:${pick('minute')}`;
     }
 
     formatDuration(value) {
