@@ -21,6 +21,21 @@ from apis.v1 import celery_monitor  # noqa: E402
 
 
 class CeleryMonitorWatchdogTest(unittest.TestCase):
+    def test_watchdog_email_identifies_sending_machine(self):
+        with patch.object(celery_monitor.socket, "gethostname", return_value="mac-mini.local"), \
+                patch.object(celery_monitor.uuid, "getnode", return_value=0xAABBCCDDEEFF), \
+                patch.object(celery_monitor.os, "getpid", return_value=4321), \
+                patch("services.workflow_notification_service.workflow_notification_service") as notifier:
+            celery_monitor._watchdog_notify("[Celery自愈] 告警", "队列：report_pdf_gemini")
+
+        subject, body = notifier.send_email_message.call_args.args
+        self.assertIn("mac-mini.local", subject)
+        self.assertIn("主机：mac-mini.local", body)
+        self.assertIn("机器指纹：", body)
+        self.assertIn("进程 PID：4321", body)
+        self.assertIn(f"项目路径：{celery_monitor.PROJECT_ROOT}", body)
+        self.assertIn("队列：report_pdf_gemini", body)
+
     def test_default_watchdog_services_uses_default_service_list(self):
         with patch.dict(os.environ, {"CELERY_AUTO_HEAL_SERVICES": "default"}):
             services = celery_monitor._watchdog_services()

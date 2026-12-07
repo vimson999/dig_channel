@@ -20,7 +20,7 @@ Redis local / cloud switchable mode (per-machine, PostgreSQL untouched):
 
 Host reboot recovery:
 
-- `./scripts/dev/check-boot-runtime-dependencies.py` 在主机启动后对配置的 PostgreSQL / Redis 端点执行认证后的 `SELECT 1` 与 `PING` readiness 探测；若存在非回环私网端点（如 Tailscale 地址），还会验证 Tailscale 在线且路由走 `utun*`（拒绝 `198.18.0.1` 代理 TUN）。纯回环 SSH 隧道和本地 Redis 模式会跳过 Tailscale 路由检查；任一依赖条件失败即返回 3，且不输出凭据
+- `./scripts/dev/check-boot-runtime-dependencies.py` 在主机启动后对所有 PostgreSQL / Redis 端点执行认证后的 `SELECT 1` 与 `PING` 协议级 readiness 探测；若存在非回环私网端点（如 Tailscale `100.92.99.39`）还会验证 Tailscale 在线且路由走 `utun*`（拒绝 `198.18.0.1` 代理 TUN），纯回环 SSH 隧道和本地 Redis 模式会跳过 Tailscale 路由检查；任一条件失败即返回 3，且不输出凭据
 - `./scripts/dev/start-dev-stack-after-boot.sh` 等待上述依赖，通过后启动 PgBouncer、执行不可中断任务安全门，再以前台方式启动后端；后端按默认清单补齐 7 类 worker、Watchdog 和 scheduler。健康后端已存在时脚本幂等退出
 - [`../../docs/operations/com.dig-ytb.dev-stack.plist.example`](../../docs/operations/com.dig-ytb.dev-stack.plist.example) 是可审计的 LaunchAgent 模板。它属于主机登录配置，必须人工复制到 `~/Library/LaunchAgents/com.dig-ytb.dev-stack.plist` 并用 `launchctl bootstrap gui/$(id -u) ...` 启用；自动巡检不得无人值守安装
 

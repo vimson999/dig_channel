@@ -1,11 +1,14 @@
+import hashlib
 import json
 import os
 import re
 import shlex
 import signal
+import socket
 import subprocess
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -998,7 +1001,19 @@ def _watchdog_notify(subject, body):
     try:
         from services.workflow_notification_service import workflow_notification_service
 
-        return workflow_notification_service.send_email_message(subject, body)
+        hostname = socket.gethostname()
+        fingerprint = hashlib.sha256(
+            f"{hostname}:{uuid.getnode():012x}".encode("utf-8")
+        ).hexdigest()[:12]
+        sender = "\n".join([
+            f"主机：{hostname}",
+            f"机器指纹：{fingerprint}",
+            f"进程 PID：{os.getpid()}",
+            f"项目路径：{PROJECT_ROOT}",
+        ])
+        return workflow_notification_service.send_email_message(
+            f"{subject} · {hostname}", f"{body}\n\n发信来源\n{sender}"
+        )
     except Exception as exc:
         return {"sent": False, "reason": "exception", "error": str(exc)}
 
