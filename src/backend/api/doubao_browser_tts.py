@@ -68,9 +68,15 @@ def service_status(_current_user):
 @doubao_browser_tts_bp.route("/jobs", methods=["POST"])
 @require_login
 def create_job(current_user):
-    data = request.get_json(silent=True) or {}
-    text = (data.get("text") or "").strip()
-    metadata = data.get("metadata") or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "message": "请求体必须是 JSON 对象"}), 400
+
+    raw_text = data.get("text")
+    if raw_text is not None and not isinstance(raw_text, str):
+        return jsonify({"success": False, "message": "text 必须是字符串"}), 400
+    text = (raw_text or "").strip()
+    metadata = data.get("metadata", {})
     if not text:
         return jsonify({"success": False, "message": "text 不能为空"}), 400
     if not isinstance(metadata, dict):
