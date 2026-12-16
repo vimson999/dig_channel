@@ -17,6 +17,23 @@ logger = logging.getLogger(__name__)
 
 VIDEO_MEDIA_EXTENSIONS = {'.mp4', '.mov', '.avi', '.mkv', '.webm', '.m4v'}
 
+DEFAULT_EXPORT_BITRATE_KEY = "low"
+DEFAULT_EXPORT_FPS = 24
+EXPORT_BITRATE_MAP = {"low": "1500k", "medium": "4000k", "high": "8000k"}
+
+
+def _video_export_encoding(export_params):
+    """Resolve output video bitrate and fps, defaulting to 1500k / 24fps."""
+    params = export_params or {}
+    bitrate_key = str(params.get("bitrate") or DEFAULT_EXPORT_BITRATE_KEY).lower()
+    bitrate = EXPORT_BITRATE_MAP.get(bitrate_key, EXPORT_BITRATE_MAP[DEFAULT_EXPORT_BITRATE_KEY])
+    try:
+        fps = max(1, int(params.get("fps") or DEFAULT_EXPORT_FPS))
+    except (TypeError, ValueError):
+        fps = DEFAULT_EXPORT_FPS
+    return bitrate, fps
+
+
 def _video_output_size(export_params, *, is_vertical=False):
     params = export_params or {}
     resolution = str(params.get("resolution") or "1080p").lower()
@@ -439,12 +456,8 @@ class VideoEditorService:
             target_w, target_h = _video_output_size(export_params, is_vertical=is_vertical)
             target_res = f"{target_w}:{target_h}"
             
-            # 码率配置
-            bitrate_map = {'low': '1500k', 'medium': '4000k', 'high': '8000k'}
-            v_bitrate = bitrate_map.get(export_params.get('bitrate', 'medium').lower(), '4000k')
-            
-            # 帧率
-            fps = int(export_params.get('fps', 30))
+            # 码率与帧率配置
+            v_bitrate, fps = _video_export_encoding(export_params)
 
             logger.info(f"⚙️ [EXPORT_CONFIG] Res={target_res} | Bitrate={v_bitrate} | FPS={fps}")
 
@@ -779,12 +792,7 @@ class VideoEditorService:
             "1080p": (1080, 1920),
         }.get(res_key, (1080, 1920))
         frame_x, frame_y, frame_w, frame_h = _scheme3_frame_geometry(target_w, target_h)
-        fps = int(export_params.get("fps") or 30)
-        bitrate = {
-            "low": "1500k",
-            "medium": "4000k",
-            "high": "8000k",
-        }.get(str(export_params.get("bitrate") or "medium").lower(), "4000k")
+        bitrate, fps = _video_export_encoding(export_params)
         audio_duration = self._probe_media_duration(audio_file)
         if audio_duration <= 0:
             raise ValueError("方案三音频时长无效")
@@ -958,12 +966,7 @@ class VideoEditorService:
             "1080p": (1080, 1920),
         }.get(res_key, (1080, 1920))
         frame_x, frame_y, frame_w, frame_h = _scheme3_frame_geometry(target_w, target_h)
-        fps = int(export_params.get("fps") or 30)
-        bitrate = {
-            "low": "1500k",
-            "medium": "4000k",
-            "high": "8000k",
-        }.get(str(export_params.get("bitrate") or "medium").lower(), "4000k")
+        bitrate, fps = _video_export_encoding(export_params)
         audio_duration = self._probe_media_duration(audio_file)
         if audio_duration <= 0:
             raise ValueError("方案三音频时长无效")
@@ -1122,9 +1125,7 @@ class VideoEditorService:
                     return final_path
                 concat = concatenate_videoclips(final_clips) if len(final_clips) > 1 else final_clips[0]
                 # 这里也应用码率和帧率控制
-                fps = int(export_params.get('fps', 30)) if export_params else 30
-                bitrate_map = {'low': '1500k', 'medium': '4000k', 'high': '8000k'}
-                v_bitrate = bitrate_map.get(export_params.get('bitrate', 'medium').lower(), '4000k') if export_params else '4000k'
+                v_bitrate, fps = _video_export_encoding(export_params)
                 
                 concat.write_videofile(working_final_path, codec=self.video_codec, audio_codec='aac', fps=fps, bitrate=v_bitrate, logger=None)
                 self._assert_playable_video(working_final_path)

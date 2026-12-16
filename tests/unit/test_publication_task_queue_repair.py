@@ -1247,6 +1247,66 @@ class PublicationTaskQueueRepairTest(unittest.TestCase):
         task = self._processing_publisher_task(step="v_synthesis")
         self._assert_foreign_deployment_task_untouched(task, processing=True)
 
+    def test_foreign_deployment_pending_bilibili_upload_projection_is_not_requeued(self):
+        _, child = self._parent_with_publisher_child(parent_status="completed")
+        child.updated_at = datetime.utcnow() - timedelta(minutes=20)
+        db.session.add(PublicationTaskBilibiliUpload(
+            task_id=child.id,
+            parent_task_id=child.parent_task_id,
+            parent_feature="mp3_video_workflow",
+            source_label="mp3_video_workflow:bilibili_upload",
+            video_key="landscape",
+            title="外机投稿任务不得被跨机抢修",
+            video_path="/another-deployment/data/processed/foreign_video.mp4",
+            tags=["财经"],
+        ))
+        db.session.commit()
+        child_id = str(child.id)
+        dummy = DummyCeleryTask()
+        with patch.object(publisher_queue_repair, "_message_visible_in_workers", return_value=(False, True)), \
+             patch.object(publisher_queue_repair, "_message_visible_in_queue", return_value=(False, True)), \
+             patch("tasks.publisher.run_bilibili_upload_only", dummy):
+            _, requeued = publisher_queue_repair.maybe_requeue_stale_publisher_child(child)
+        persisted = db.session.get(PublicationTask, child_id)
+        self.assertFalse(requeued)
+        self.assertEqual(persisted.status, "pending")
+        self.assertEqual(persisted.current_step, "queued")
+        self.assertIsNone(persisted.completed_at)
+        self.assertEqual(dummy.calls, [])
+
+    def test_foreign_deployment_processing_bilibili_upload_projection_is_not_closed(self):
+        task = self._processing_publisher_task(
+            step="upload_bilibili",
+            minutes_old=20,
+        )
+        db.session.add(PublicationTaskBilibiliUpload(
+            task_id=task.id,
+            parent_task_id="parent-1",
+            parent_feature="mp3_video_workflow",
+            source_label="mp3_video_workflow:bilibili_upload",
+            video_key="landscape",
+            title="外机正在上传的任务不得被跨机关闭",
+            video_path="/another-deployment/data/processed/foreign_video.mp4",
+            tags=["财经"],
+        ))
+        db.session.commit()
+        task_id = str(task.id)
+        with patch.dict(os.environ, {
+            "BILIBILI_UPLOAD_TIMEOUT_SECONDS": "600",
+            "PUBLISHER_UPLOAD_PROCESSING_ORPHAN_GRACE_SECONDS": "90",
+        }), \
+             patch.object(publisher_queue_repair, "_message_visible_in_workers", return_value=(False, True)), \
+             patch.object(publisher_queue_repair, "_message_visible_in_queue", return_value=(False, True)), \
+             patch.object(publisher_queue_repair, "_revoke_celery_task") as revoke:
+            result = publisher_queue_repair.repair_stale_publisher_processing_tasks_once()
+        self.assertEqual(result["closed"], 0)
+        self.assertEqual(result["requeued"], 0)
+        revoke.assert_not_called()
+        persisted = db.session.get(PublicationTask, task_id)
+        self.assertEqual(persisted.status, "processing")
+        self.assertEqual(persisted.current_step, "upload_bilibili")
+        self.assertIsNone(persisted.completed_at)
+
     def _assert_foreign_deployment_task_untouched(self, task, *, processing):
         task.params = {
             "feature": "publisher",

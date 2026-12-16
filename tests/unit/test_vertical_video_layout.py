@@ -118,7 +118,10 @@ class VerticalVideoLayoutTest(unittest.TestCase):
             self.assertIn("crop=1080:608", filters)
             self.assertIn("overlay=0:620", filters)
             self.assertIn("trim=duration=1.000000", filters)
-            self.assertIn("trim=duration=2.033333", filters)
+            self.assertIn("trim=duration=2.041667", filters)
+            self.assertIn("-b:v", command)
+            self.assertEqual(command[command.index("-b:v") + 1], "1500k")
+            self.assertEqual(command[command.index("-r") + 1], "24")
             self.assertNotIn("-stream_loop", command)
             self.assertNotIn("-t", command)
 

@@ -454,6 +454,34 @@ def _publisher_required_material_paths(params: Dict[str, Any]) -> Tuple[str, ...
     return tuple(sorted({value for value in values if value}))
 
 
+def _publisher_upload_ownership_paths(
+    *,
+    upload_projection: Optional[Any] = None,
+    params: Optional[Dict[str, Any]] = None,
+    result: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, ...]:
+    """Return project-managed media paths used to detect foreign-owned uploads."""
+    values = []
+    if upload_projection is not None:
+        for attr in ("video_path", "cover_path"):
+            value = getattr(upload_projection, attr, None)
+            if value:
+                values.append(str(value).strip())
+    if isinstance(params, dict):
+        video = params.get("video")
+        if isinstance(video, dict) and video.get("video_path"):
+            values.append(str(video["video_path"]).strip())
+        cover = params.get("cover")
+        if isinstance(cover, dict) and cover.get("path"):
+            values.append(str(cover["path"]).strip())
+    if isinstance(result, dict):
+        for key in ("video_path", "cover_path"):
+            value = result.get(key)
+            if value:
+                values.append(str(value).strip())
+    return tuple(sorted({value for value in values if value}))
+
+
 def _foreign_deployment_materials(paths: Iterable[str]) -> Tuple[str, ...]:
     """Recognize project-managed inputs owned by a different checkout.
 
@@ -468,7 +496,12 @@ def _foreign_deployment_materials(paths: Iterable[str]) -> Tuple[str, ...]:
         if not path.is_absolute() or path.is_file():
             continue
         parts = path.parts
-        for marker in (("runtime", "content_pipeline"), ("data", "processed")):
+        for marker in (
+            ("runtime", "content_pipeline"),
+            ("data", "processed"),
+            ("data", "uploads"),
+            ("data", "thumbnails"),
+        ):
             for index in range(len(parts) - len(marker) + 1):
                 if parts[index:index + len(marker)] == marker:
                     owner = Path(*parts[:index]).resolve()
@@ -576,6 +609,8 @@ def maybe_requeue_stale_publisher_child(
         SimpleNamespace(
             task_id=str(upload_projection.task_id),
             queue_repair_count=int(upload_projection.queue_repair_count or 0),
+            video_path=getattr(upload_projection, "video_path", None),
+            cover_path=getattr(upload_projection, "cover_path", None),
         )
         if upload_projection is not None
         else None
@@ -598,6 +633,14 @@ def maybe_requeue_stale_publisher_child(
         _publisher_required_material_paths(snapshot.params)
         if upload_snapshot is None
         else ()
+    )
+    ownership_paths = (
+        *required_materials,
+        *_publisher_upload_ownership_paths(
+            upload_projection=upload_snapshot,
+            params=None if upload_snapshot is not None else snapshot.params,
+            result=None if upload_snapshot is not None else snapshot.result,
+        ),
     )
     previous_celery_id = snapshot.celery_task_id
     _release_repair_db_session()
@@ -626,7 +669,7 @@ def maybe_requeue_stale_publisher_child(
         worker_visible = False
         queue_visible = False
 
-    foreign_materials = _foreign_deployment_materials(required_materials)
+    foreign_materials = _foreign_deployment_materials(ownership_paths)
     if foreign_materials:
         active_logger.info(
             "Skipping publisher repair owned by another deployment: task=%s paths=%s",
@@ -1116,6 +1159,14 @@ def maybe_repair_stale_publisher_processing_task(
         if step in PUBLISHER_PROCESSING_REQUEUEABLE_STEPS
         else ()
     )
+    ownership_paths = (
+        *required_materials,
+        *_publisher_upload_ownership_paths(
+            upload_projection=upload_projection,
+            params=snapshot.params,
+            result=snapshot.result,
+        ),
+    )
     _release_repair_db_session()
     worker_visible, worker_checked = _message_visible_in_workers(
         snapshot.celery_task_id,
@@ -1125,6 +1176,15 @@ def maybe_repair_stale_publisher_processing_task(
         return snapshot, False, "visibility_unknown"
     if worker_visible:
         return snapshot, False, "visible_in_worker"
+
+    foreign_materials = _foreign_deployment_materials(ownership_paths)
+    if foreign_materials:
+        active_logger.info(
+            "Skipping publisher repair owned by another deployment: task=%s paths=%s",
+            snapshot.id,
+            list(foreign_materials),
+        )
+        return snapshot, False, "foreign_deployment"
 
     if step in PUBLISHER_PROCESSING_UPLOAD_STEPS:
         queue_visible, queue_checked = _message_visible_in_queue(
@@ -1165,15 +1225,6 @@ def maybe_repair_stale_publisher_processing_task(
     )
     if not queue_checked:
         return snapshot, False, "visibility_unknown"
-
-    foreign_materials = _foreign_deployment_materials(required_materials)
-    if foreign_materials:
-        active_logger.info(
-            "Skipping publisher repair owned by another deployment: task=%s paths=%s",
-            snapshot.id,
-            list(foreign_materials),
-        )
-        return snapshot, False, "foreign_deployment"
 
     unavailable_materials = _unavailable_local_materials(required_materials)
     current = _load_matching_processing_publisher_task(snapshot)
@@ -1378,14 +1429,22 @@ def repair_stale_publisher_processing_tasks_once(
         .all()
     )
     row_ids = [str(row.id) for row in rows]
-    bilibili_upload_task_ids = {
-        str(task_id)
-        for task_id, in (
-            db.session.query(PublicationTaskBilibiliUpload.task_id)
+    bilibili_upload_projections = {
+        str(task_id): SimpleNamespace(
+            task_id=str(task_id),
+            video_path=video_path,
+            cover_path=cover_path,
+        )
+        for task_id, video_path, cover_path in (
+            db.session.query(
+                PublicationTaskBilibiliUpload.task_id,
+                PublicationTaskBilibiliUpload.video_path,
+                PublicationTaskBilibiliUpload.cover_path,
+            )
             .filter(PublicationTaskBilibiliUpload.task_id.in_(row_ids))
             .all()
         )
-    } if row_ids else set()
+    } if row_ids else {}
 
     items = []
     requeued = 0
@@ -1394,11 +1453,7 @@ def repair_stale_publisher_processing_tasks_once(
     for row in rows:
         previous_celery_id = row.celery_task_id
         previous_step = row.current_step
-        upload_projection = (
-            SimpleNamespace(task_id=str(row.id))
-            if str(row.id) in bilibili_upload_task_ids
-            else None
-        )
+        upload_projection = bilibili_upload_projections.get(str(row.id))
         repair_columns = (
             PUBLISHER_REPAIR_CANDIDATE_COLUMNS
             if upload_projection is not None
