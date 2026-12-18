@@ -289,3 +289,112 @@ def test_batch_transcription_supports_explicit_file_paths_list():
                 },
             )
             assert bad.status_code == 400
+
+
+def test_video_editor_export_encoding_supports_custom_fps_and_bitrate():
+    from services.video_editor import VideoEditorService, _video_export_encoding
+
+    assert _video_export_encoding(None) == ("1500k", 24)
+    assert _video_export_encoding({"fps": 5, "bitrate": "500k"}) == ("500k", 5)
+    assert _video_export_encoding({"fps": True, "bitrate": "invalid"}) == ("1500k", 24)
+
+    service = VideoEditorService()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        output = Path(tmpdir) / "out.mp4"
+
+        def fake_run(cmd, **_kwargs):
+            Path(cmd.rsplit('"', 2)[-2]).write_bytes(b"mp4")
+
+        with (
+            patch.object(service, "_ffmpeg_executable", return_value="/fake/ffmpeg"),
+            patch.object(service, "_assert_playable_video"),
+            patch("services.video_editor.subprocess.run", side_effect=fake_run) as run_mock,
+        ):
+            service._synthesize_ffmpeg_direct(
+                image_file="/tmp/bg.png",
+                audio_file="/tmp/a.mp3",
+                output_path=str(output),
+                audio_duration=10.0,
+                export_params={"fps": 5, "bitrate": "500k"},
+            )
+        cmd_str = run_mock.call_args.args[0]
+        assert "-loop 1 -framerate 5" in cmd_str
+        assert "loop=loop=-1" not in cmd_str
+        assert "-r 5 -g 10" in cmd_str
+        assert "-b:v 500k" in cmd_str
+
+
+def test_create_job_validates_and_forwards_export_params():
+    app = Flask(__name__)
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI="sqlite:///:memory:",
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    )
+    db.init_app(app)
+    with app.app_context():
+        db.create_all()
+        user = SimpleNamespace(id="u-1", role="admin")
+        base_payload = {
+            "audio_asset_id": "pipeline:11111111-2222-3333-4444-555555555555",
+            "input_source": "ds_response",
+            "render_mode": "full_video",
+            "generate_subtitles": False,
+            "ds_response_text": VALID_ELEVEN_SECTION_TEXT,
+            "agent_audio_options": OPTIONS,
+            "export_params": {"fps": 5, "bitrate": "500k"},
+        }
+        for bad_export in (
+            "bad",
+            {"fps": 0},
+            {"fps": True},
+            {"fps": 61},
+            {"bitrate": "bogus"},
+            {"unknown": 1},
+        ):
+            bad_payload = {**base_payload, "export_params": bad_export}
+            with app.test_request_context("/api/mp3-video-workflows/jobs", method="POST", json=bad_payload):
+                resp, status_code = mp3_api.create_job.__wrapped__(user)
+                assert status_code == 400
+
+        with (
+            patch.object(
+                mp3_api,
+                "audio_meta_from_asset_reference",
+                return_value={"path": "/tmp/a.mp3", "filename": "a.mp3", "duration_seconds": 100},
+            ),
+            patch.object(
+                mp3_api,
+                "apply_async_after_db_release",
+                return_value=SimpleNamespace(id="celery-1"),
+            ),
+        ):
+            with app.test_request_context("/api/mp3-video-workflows/jobs", method="POST", json=base_payload):
+                resp = mp3_api.create_job.__wrapped__(user)
+                assert resp.status_code == 200
+                body = resp.get_json()
+                task = db.session.get(PublicationTask, body["job_id"])
+                assert task.params[workflow.FEATURE_NAME]["export_params"] == {"fps": 5, "bitrate": "500k"}
+                detail = mp3_api._job_payload(task, bilibili_uploads=[])
+                assert detail["request"]["export_params"] == {"fps": 5, "bitrate": "500k"}
+
+            plan = workflow.plan_from_direct_ds_response(
+                VALID_ELEVEN_SECTION_TEXT,
+                audio={"path": "/tmp/a.mp3", "duration_seconds": 100},
+                local_only=True,
+            )
+            plan["agent_audio_options"] = OPTIONS
+            child_wsj = workflow.create_publisher_video_task(
+                parent_id=body["job_id"],
+                user_id="u-1",
+                audio={"path": "/tmp/a.mp3", "duration_seconds": 100},
+                plan=plan,
+                image_path="/tmp/cover.png",
+                role="wsj_4_3",
+                aspect_ratio="4:3",
+                generate_subtitles=False,
+                export_params={"fps": 5, "bitrate": "500k"},
+            )
+            assert child_wsj.params["export_params"] == {"fps": 5, "bitrate": "500k", "aspect_ratio": "4:3"}
+
+        db.session.remove()
+        db.drop_all()

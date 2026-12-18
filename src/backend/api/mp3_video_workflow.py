@@ -78,6 +78,7 @@ from services.runtime_guard import (
     revoke_celery_task_after_db_commit,
 )
 from services.asr_cache_service import probe_media_duration
+from services.local_snapshot_cache import cache_db_scope
 from tasks.mp3_video_workflow import process_mp3_video_workflow_job
 from utils.auth_utils import require_login
 from utils.date_filters import submission_date_utc_range
@@ -152,10 +153,19 @@ try:
     )
 except (TypeError, ValueError):
     JOB_LIST_STALE_MAX_SECONDS = 300
+try:
+    WORKFLOW_STATS_CACHE_TTL_SECONDS = max(
+        0,
+        int(os.environ.get("MP3_VIDEO_WORKFLOW_STATS_CACHE_TTL", "15")),
+    )
+except (TypeError, ValueError):
+    WORKFLOW_STATS_CACHE_TTL_SECONDS = 15
 _job_list_cache = {}
 _job_list_cache_lock = threading.RLock()
 _job_detail_cache = {}
 _job_detail_cache_lock = threading.RLock()
+_workflow_stats_cache = {}
+_workflow_stats_cache_lock = threading.RLock()
 _JOB_PAYLOAD_BILIBILI_UNSET = object()
 
 JOB_LIST_COLUMNS = (
@@ -354,10 +364,14 @@ def _audio_asset_client_trace():
 
 @mp3_video_workflow_bp.route("/audio-assets", methods=["GET"])
 @require_login
-def audio_assets(_current_user):
+def audio_assets(current_user):
     client_trace = _audio_asset_client_trace()
     page = _bounded_int(request.args.get("page"), 1, 1, 100000)
     per_page = _bounded_int(request.args.get("per_page"), 30, 1, 100)
+    include_workflow_stats = _truthy(
+        request.args.get("include_workflow_stats"),
+        default=False,
+    )
     payload = list_audio_assets(
         page=page,
         per_page=per_page,
@@ -367,6 +381,27 @@ def audio_assets(_current_user):
         scope=(request.args.get("scope") or "all").strip(),
         force_refresh=_truthy(request.args.get("refresh"), default=False),
     )
+    if include_workflow_stats:
+        item_ids = [
+            str(item.get("attachment_id") or "").strip()
+            for item in (payload.get("items") or [])
+            if str(item.get("attachment_id") or "").strip()
+        ][:50]
+        if item_ids:
+            try:
+                stats = _audio_asset_workflow_stats(
+                    item_ids,
+                    user_id=str(getattr(current_user, "id", None)),
+                )
+                payload["workflow_stats"] = stats
+                for item in payload.get("items") or []:
+                    asset_id = str(item.get("attachment_id") or "").strip()
+                    if asset_id in stats:
+                        item["workflow"] = stats[asset_id]
+            except SQLAlchemyError:
+                release_db_session_quietly()
+        else:
+            payload["workflow_stats"] = {}
     pagination = payload.get("pagination") or {}
     current_app.logger.info(
         "[MP3_AUDIO_ASSET_CLIENT] request_id=%s client_id=%s client_seq=%s "
@@ -535,6 +570,10 @@ def create_job(current_user):
             generate_subtitles_value = data.get(key)
             break
     generate_subtitles = _truthy(generate_subtitles_value, default=False)
+    try:
+        export_params = _validate_export_params(data.get("export_params"))
+    except ValueError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 400
 
     gemini_url = (data.get("gemini_url") or DEFAULT_GEMINI_URL).strip()
     if gemini_url and not gemini_url.startswith(("http://", "https://")):
@@ -586,6 +625,7 @@ def create_job(current_user):
             "source_task_id": source_task_id,
             FEATURE_NAME: {
                 **({"agent_audio_options": agent_audio_options} if agent_audio_options is not None else {}),
+                **({"export_params": export_params} if export_params is not None else {}),
                 "audio_asset_id": audio_asset_id,
                 "input_source": source_mode,
                 "render_mode": render_mode,
@@ -608,6 +648,7 @@ def create_job(current_user):
             "render_mode": render_mode,
             "video_roles": video_roles,
             "generate_subtitles": generate_subtitles,
+            **({"export_params": export_params} if export_params is not None else {}),
             "direct_ds_response_chars": len(ds_response_text) if source_mode == "ds_response" else 0,
             "source_feature": source_feature,
             "source_task_id": source_task_id,
@@ -713,7 +754,8 @@ def list_jobs(current_user):
         return jsonify(cached)
 
     def load_page():
-        _set_job_list_statement_timeout()
+        if search or not submitted_range:
+            _set_job_list_statement_timeout()
         query = PublicationTask.query.options(load_only(*JOB_LIST_COLUMNS)).filter(
             PublicationTask.feature == FEATURE_NAME,
             PublicationTask.user_id.in_(_visible_user_ids(current_user)),
@@ -734,21 +776,28 @@ def list_jobs(current_user):
                 PublicationTask.source_task_id.ilike(pattern, escape="\\"),
                 PublicationTask.id.ilike(pattern, escape="\\"),
             ))
-        total = int(
-            query.order_by(None)
-            .with_entities(func.count(PublicationTask.id))
-            .scalar()
-            or 0
-        )
-        rows = []
         offset = (page - 1) * per_page
-        if offset < total:
-            rows = (
-                query.order_by(PublicationTask.created_at.desc())
-                .offset(offset)
-                .limit(per_page)
-                .all()
+        paged_rows = (
+            query.add_columns(func.count(PublicationTask.id).over().label("_total_count"))
+            .order_by(PublicationTask.created_at.desc())
+            .offset(offset)
+            .limit(per_page)
+            .all()
+        )
+        if paged_rows:
+            total = int(paged_rows[0][1] or 0)
+            rows = [row[0] for row in paged_rows]
+        elif offset > 0:
+            total = int(
+                query.order_by(None)
+                .with_entities(func.count(PublicationTask.id))
+                .scalar()
+                or 0
             )
+            rows = []
+        else:
+            total = 0
+            rows = []
         items = [_job_list_payload(task) for task in rows]
         return {
             "success": True,
@@ -1899,15 +1948,27 @@ def _store_job_list(cache_key, payload):
             _job_list_cache.pop(oldest, None)
 
 
+def _clear_workflow_stats_cache(user_id=None):
+    user_id = str(user_id or "").strip()
+    with _workflow_stats_cache_lock:
+        if not user_id:
+            _workflow_stats_cache.clear()
+            return
+        for key in list(_workflow_stats_cache):
+            if user_id in str(key[1]).split("+"):
+                _workflow_stats_cache.pop(key, None)
+
+
 def _clear_job_list_cache(user_id=None):
     user_id = str(user_id or "").strip()
     with _job_list_cache_lock:
         if not user_id:
             _job_list_cache.clear()
-            return
-        for key in list(_job_list_cache):
-            if user_id in str(key[0]).split("+"):
-                _job_list_cache.pop(key, None)
+        else:
+            for key in list(_job_list_cache):
+                if user_id in str(key[0]).split("+"):
+                    _job_list_cache.pop(key, None)
+    _clear_workflow_stats_cache(user_id)
 
 
 def _job_detail_version(task):
@@ -1960,9 +2021,12 @@ def _clear_job_detail_cache(job_id, *, current_user=None):
     with _job_detail_cache_lock:
         if current_user is not None:
             _job_detail_cache.pop(_job_detail_cache_key(current_user, job_key), None)
-            return
-        for key in [key for key in _job_detail_cache if key[1] == job_key]:
-            _job_detail_cache.pop(key, None)
+        else:
+            for key in [key for key in _job_detail_cache if key[1] == job_key]:
+                _job_detail_cache.pop(key, None)
+    _clear_workflow_stats_cache(
+        getattr(current_user, "id", None) if current_user is not None else None
+    )
 
 
 def _set_job_detail_statement_timeout():
@@ -2055,10 +2119,30 @@ def _empty_audio_asset_workflow_stats():
     }
 
 
+def _workflow_stats_cache_key(ids, user_id=None):
+    db_scope = cache_db_scope().strip()
+    if not db_scope or ":memory:" in db_scope.lower():
+        return None
+    user_scope = "+".join(sorted(_visible_user_ids(user_id))) if user_id else "*"
+    return (db_scope, user_scope, tuple(ids))
+
+
 def _audio_asset_workflow_stats(asset_ids, user_id=None):
     ids = list(dict.fromkeys(str(item or "").strip() for item in asset_ids if str(item or "").strip()))
     if not ids:
         return {}
+
+    cache_key = (
+        _workflow_stats_cache_key(ids, user_id=user_id)
+        if WORKFLOW_STATS_CACHE_TTL_SECONDS > 0
+        else None
+    )
+    if cache_key is not None:
+        now = time.monotonic()
+        with _workflow_stats_cache_lock:
+            cached = _workflow_stats_cache.get(cache_key)
+            if cached and cached["expires_at"] > now:
+                return copy.deepcopy(cached["stats"])
 
     stats = {asset_id: _empty_audio_asset_workflow_stats() for asset_id in ids}
     asset_id_by_source_identity = {}
@@ -2118,6 +2202,20 @@ def _audio_asset_workflow_stats(asset_ids, user_id=None):
         if not asset_id:
             continue
         _append_workflow_stat(stats, asset_id, row)
+
+    if cache_key is not None:
+        now = time.monotonic()
+        with _workflow_stats_cache_lock:
+            _workflow_stats_cache[cache_key] = {
+                "stats": copy.deepcopy(stats),
+                "expires_at": now + WORKFLOW_STATS_CACHE_TTL_SECONDS,
+            }
+            if len(_workflow_stats_cache) > DOWNLOAD_RESULT_CACHE_MAX_SIZE:
+                oldest = min(
+                    _workflow_stats_cache,
+                    key=lambda key: _workflow_stats_cache[key]["expires_at"],
+                )
+                _workflow_stats_cache.pop(oldest, None)
 
     return stats
 
@@ -2238,11 +2336,13 @@ def _job_payload(task, include_raw=False, *, bilibili_uploads=_JOB_PAYLOAD_BILIB
             "transcript_chars": len(str(request_payload.get("transcript_text") or "")) if request_payload.get("input_source") == "ima_transcript" else 0,
             "metadata": request_payload.get("metadata") or {},
             **({"agent_audio_options": request_payload["agent_audio_options"]} if request_payload.get("agent_audio_options") else {}),
+            **({"export_params": request_payload["export_params"]} if request_payload.get("export_params") else {}),
         },
         "input_source": result.get("input_source") or request_payload.get("input_source") or "gemini_audio",
         "render_mode": result.get("render_mode") or request_payload.get("render_mode") or "full_video",
         "video_roles": result.get("video_roles") or request_payload.get("video_roles") or list(DEFAULT_VIDEO_SPEEDS),
         "generate_subtitles": _truthy(result.get("generate_subtitles", request_payload.get("generate_subtitles")), default=False),
+        **({"export_params": result.get("export_params") or request_payload.get("export_params")} if (result.get("export_params") or request_payload.get("export_params")) else {}),
         "audio": result.get("audio") or request_payload.get("audio"),
         "gemini": result.get("gemini"),
         "source": result.get("source"),
@@ -3284,11 +3384,42 @@ def _path_exists(path):
     return bool(path and os.path.exists(path))
 
 
+def _validate_export_params(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("export_params 必须是对象")
+    allowed = {"fps", "bitrate", "resolution"}
+    unknown = set(raw) - allowed
+    if unknown:
+        raise ValueError(f"export_params 包含不支持的字段: {', '.join(sorted(unknown))}")
+    cleaned = {}
+    if raw.get("fps") is not None:
+        fps = raw["fps"]
+        if isinstance(fps, bool) or not isinstance(fps, int) or not (1 <= fps <= 60):
+            raise ValueError("export_params.fps 必须是 1 到 60 之间的整数")
+        cleaned["fps"] = fps
+    if raw.get("bitrate") is not None:
+        bitrate = raw["bitrate"]
+        if not isinstance(bitrate, str):
+            raise ValueError("export_params.bitrate 必须是字符串")
+        stripped = bitrate.strip().lower()
+        if stripped not in {"low", "medium", "high"} and not re.fullmatch(r"\d+(?:\.\d+)?[km]", stripped):
+            raise ValueError("export_params.bitrate 必须是 low/medium/high 或如 500k 的码率")
+        cleaned["bitrate"] = stripped
+    if raw.get("resolution") is not None:
+        resolution = raw["resolution"]
+        if not isinstance(resolution, str) or resolution.strip().lower() not in {"720p", "1080p", "4k"}:
+            raise ValueError("export_params.resolution 必须是 720p、1080p 或 4k")
+        cleaned["resolution"] = resolution.strip().lower()
+    return cleaned or None
+
+
 def _request_payload():
     if request.is_json:
         return request.get_json(silent=True) or {}
     data = dict(request.form.items())
-    for key in ("agent_audio_options", "metadata",):
+    for key in ("agent_audio_options", "export_params", "metadata",):
         value = data.get(key)
         if isinstance(value, str) and value.strip().startswith(("{", "[")):
             import json

@@ -20,17 +20,28 @@ VIDEO_MEDIA_EXTENSIONS = {'.mp4', '.mov', '.avi', '.mkv', '.webm', '.m4v'}
 DEFAULT_EXPORT_BITRATE_KEY = "low"
 DEFAULT_EXPORT_FPS = 24
 EXPORT_BITRATE_MAP = {"low": "1500k", "medium": "4000k", "high": "8000k"}
+CUSTOM_BITRATE_RE = re.compile(r"^\d+(?:\.\d+)?[kKmM]$")
 
 
 def _video_export_encoding(export_params):
     """Resolve output video bitrate and fps, defaulting to 1500k / 24fps."""
     params = export_params or {}
-    bitrate_key = str(params.get("bitrate") or DEFAULT_EXPORT_BITRATE_KEY).lower()
-    bitrate = EXPORT_BITRATE_MAP.get(bitrate_key, EXPORT_BITRATE_MAP[DEFAULT_EXPORT_BITRATE_KEY])
-    try:
-        fps = max(1, int(params.get("fps") or DEFAULT_EXPORT_FPS))
-    except (TypeError, ValueError):
+    raw_bitrate = str(params.get("bitrate") or DEFAULT_EXPORT_BITRATE_KEY).strip()
+    bitrate_key = raw_bitrate.lower()
+    if bitrate_key in EXPORT_BITRATE_MAP:
+        bitrate = EXPORT_BITRATE_MAP[bitrate_key]
+    elif CUSTOM_BITRATE_RE.fullmatch(raw_bitrate):
+        bitrate = bitrate_key
+    else:
+        bitrate = EXPORT_BITRATE_MAP[DEFAULT_EXPORT_BITRATE_KEY]
+    raw_fps = params.get("fps")
+    if isinstance(raw_fps, bool) or raw_fps is None or raw_fps == "":
         fps = DEFAULT_EXPORT_FPS
+    else:
+        try:
+            fps = max(1, int(raw_fps))
+        except (TypeError, ValueError):
+            fps = DEFAULT_EXPORT_FPS
     return bitrate, fps
 
 
@@ -499,7 +510,7 @@ class VideoEditorService:
                 scale = transform.get('scale', 1.0)
                 off_x = transform.get('x', 0)
                 off_y = transform.get('y', 0)
-                vf_chain = f"loop=loop=-1:size=1:start=0,scale={target_res}:force_original_aspect_ratio=increase"
+                vf_chain = f"scale={target_res}:force_original_aspect_ratio=increase"
                 vf_chain += f",scale=iw*{scale}:ih*{scale}"
                 vf_chain += f",crop={target_w}:{target_h}:(iw-{target_w})/2-{off_x}:(ih-{target_h})/2-{off_y},setsar=1"
             else:
@@ -539,14 +550,14 @@ class VideoEditorService:
                     media_input = f"-stream_loop -1 -t {audio_duration} -i \"{image_file}\""
                     logger.info(f"🎞️ [FFMPEG_EXEC] Background media mode: video loop fallback ({os.path.basename(image_file)})")
             else:
-                media_input = f"-loop 1 -t {audio_duration} -i \"{image_file}\""
-                vf_chain = f"loop=loop=-1:size=1:start=0,{vf_chain}"
+                media_input = f"-loop 1 -framerate {fps} -t {audio_duration} -i \"{image_file}\""
                 logger.info(f"🖼️ [FFMPEG_EXEC] Background media mode: image ({os.path.basename(image_file)})")
 
             inputs = [media_input, f"{audio_args} -i \"{audio_file}\""]
             
             aspect_ratio = "9:16" if is_vertical else export_params.get("aspect_ratio", "16:9")
-            res_flag = f"-video_size {target_w}x{target_h} -r {fps}"
+            gop_flag = f" -g {max(fps * 2, 10)}" if (not is_video_background and fps < DEFAULT_EXPORT_FPS) else ""
+            res_flag = f"-video_size {target_w}x{target_h} -r {fps}{gop_flag}"
             
             if cta_image_path:
                 inputs.append(f"-i \"{cta_image_path}\"")

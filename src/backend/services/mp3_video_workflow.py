@@ -28,9 +28,10 @@ def _execution_date_text(sep: str = ".") -> str:
     return datetime.now(SHANGHAI_TZ).strftime(f"%Y{sep}%m{sep}%d")
 
 import requests
+from flask import current_app, has_app_context
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from sqlalchemy import func, inspect, or_, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import load_only
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -40,12 +41,20 @@ from models.content_pipeline_asset import ContentPipelineAsset
 from models.task import PublicationTask
 from models.zsxq_sync import ZsxqAttachment, ZsxqTopic
 from services.asr_cache_service import probe_media_duration
-from services.content_pipeline.canonical_asset_service import resolve_cleaned_asset
+from services.content_pipeline.canonical_asset_service import (
+    discover_local_cleaned_files,
+    resolve_cleaned_asset,
+)
 from services.gemini_browser import (
     GeminiBrowserOptions,
     GeminiBrowserWorker,
     _looks_like_page_shell_text,
     is_configured as gemini_is_configured,
+)
+from services.local_snapshot_cache import (
+    atomic_write_bytes,
+    cache_db_scope,
+    local_cache_redis,
 )
 from services.publisher_queue_repair import maybe_requeue_stale_publisher_child
 from services.runtime_guard import (
@@ -94,9 +103,15 @@ HOT_AUDIO_DOWNLOAD_THRESHOLD = 20
 AUDIO_TOPIC_CONTENT_PREVIEW_SOURCE_CHARS = 720
 AUDIO_ASSET_CATALOG_CACHE_TTL_ENV = "MP3_VIDEO_AUDIO_ASSET_CACHE_TTL_SECONDS"
 DEFAULT_AUDIO_ASSET_CATALOG_CACHE_TTL_SECONDS = 300
+AUDIO_ASSET_CATALOG_STALE_TTL_ENV = "MP3_VIDEO_AUDIO_ASSET_CACHE_STALE_SECONDS"
+DEFAULT_AUDIO_ASSET_CATALOG_STALE_TTL_SECONDS = 86400
+AUDIO_ASSET_CATALOG_CACHE_VERSION = 2
 AUDIO_ASSET_CATALOG_SCAN_LIMIT = 2500
+AUDIO_ASSET_LOCAL_PATH_IN_LIMIT = 1000
 _audio_asset_catalog_cache_lock = threading.RLock()
-_audio_asset_catalog_cache: Optional[Dict[str, Any]] = None
+_audio_asset_catalog_build_lock = threading.RLock()
+_audio_asset_catalog_cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
+_audio_asset_catalog_refreshing: set = set()
 PLANNER_VERSION = "mp3_video_planner_20260719_v12"
 VISUAL_ARTIFACT_KEYS = (
     "finance_cover",
@@ -479,17 +494,209 @@ def _audio_asset_catalog_cache_ttl_seconds() -> int:
     return max(0, min(value, 3600))
 
 
-def clear_audio_asset_catalog_cache() -> None:
-    """Invalidate the process-local catalog after a user-requested refresh."""
-    global _audio_asset_catalog_cache
-    with _audio_asset_catalog_cache_lock:
-        _audio_asset_catalog_cache = None
-
-
-def _build_audio_asset_catalog_snapshot() -> Dict[str, Any]:
-    """Read the bounded canonical catalog once; filtering happens in memory."""
+def _audio_asset_catalog_stale_ttl_seconds(fresh_ttl: int) -> int:
     try:
-        pipeline_rows = (
+        value = int(os.environ.get(
+            AUDIO_ASSET_CATALOG_STALE_TTL_ENV,
+            DEFAULT_AUDIO_ASSET_CATALOG_STALE_TTL_SECONDS,
+        ))
+    except (TypeError, ValueError):
+        value = DEFAULT_AUDIO_ASSET_CATALOG_STALE_TTL_SECONDS
+    return max(fresh_ttl, min(value, 604800))
+
+
+def _audio_asset_persistent_cache_enabled() -> bool:
+    if not has_app_context():
+        return False
+    if current_app.config.get("TESTING"):
+        return False
+    db_uri = cache_db_scope().strip().lower()
+    if not db_uri or ":memory:" in db_uri:
+        return False
+    return True
+
+
+def _audio_asset_cache_scope_hash(scope_key: Tuple[str, str]) -> str:
+    raw = f"{scope_key[0]}\n{scope_key[1]}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _audio_asset_catalog_redis_key(scope_key: Tuple[str, str]) -> str:
+    return f"mp3_workflow:audio_catalog:v{AUDIO_ASSET_CATALOG_CACHE_VERSION}:{_audio_asset_cache_scope_hash(scope_key)}"
+
+
+def _audio_asset_catalog_ssd_path(scope_key: Tuple[str, str]) -> Path:
+    return (
+        project_root()
+        / "runtime"
+        / "cache"
+        / f"mp3_audio_asset_catalog_{_audio_asset_cache_scope_hash(scope_key)}.json"
+    )
+
+
+def _load_persistent_audio_asset_catalog(
+    scope_key: Tuple[str, str],
+    *,
+    stale_ttl_seconds: int,
+) -> Optional[Tuple[Dict[str, Any], str]]:
+    if not _audio_asset_persistent_cache_enabled() or stale_ttl_seconds <= 0:
+        return None
+    envelope = None
+    tier = ""
+    redis_client = local_cache_redis()
+    if redis_client is not None:
+        try:
+            raw = redis_client.get(_audio_asset_catalog_redis_key(scope_key))
+            if raw:
+                envelope = json.loads(raw)
+                tier = "redis"
+        except Exception:
+            envelope = None
+    if envelope is None:
+        try:
+            cache_path = _audio_asset_catalog_ssd_path(scope_key)
+            if cache_path.is_file():
+                envelope = json.loads(cache_path.read_text(encoding="utf-8"))
+                tier = "ssd"
+        except (OSError, ValueError, TypeError):
+            envelope = None
+
+    if not isinstance(envelope, dict):
+        return None
+    if envelope.get("cache_version") != AUDIO_ASSET_CATALOG_CACHE_VERSION:
+        return None
+    if envelope.get("scope_db") != scope_key[0] or envelope.get("output_root") != scope_key[1]:
+        return None
+    snapshot = envelope.get("snapshot")
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("items"), list):
+        return None
+    try:
+        cached_at_epoch = float(envelope.get("cached_at_epoch") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    age_seconds = max(0.0, time.time() - cached_at_epoch)
+    if age_seconds >= stale_ttl_seconds:
+        return None
+
+    built_monotonic = max(0.0, time.monotonic() - age_seconds)
+    entry = {
+        "snapshot": snapshot,
+        "built_monotonic": built_monotonic,
+        "cached_at_epoch": cached_at_epoch,
+        "disk_fingerprint": tuple(snapshot.get("disk_fingerprint") or (0, 0)),
+    }
+    if tier == "ssd" and redis_client is not None:
+        try:
+            redis_client.setex(
+                _audio_asset_catalog_redis_key(scope_key),
+                stale_ttl_seconds,
+                json.dumps(envelope, ensure_ascii=False),
+            )
+        except Exception:
+            pass
+    return entry, tier
+
+
+def _store_persistent_audio_asset_catalog(
+    scope_key: Tuple[str, str],
+    entry: Dict[str, Any],
+    *,
+    stale_ttl_seconds: int,
+) -> None:
+    if not _audio_asset_persistent_cache_enabled() or stale_ttl_seconds <= 0:
+        return
+    envelope = {
+        "cache_version": AUDIO_ASSET_CATALOG_CACHE_VERSION,
+        "scope_db": scope_key[0],
+        "output_root": scope_key[1],
+        "cached_at_epoch": entry["cached_at_epoch"],
+        "snapshot": entry["snapshot"],
+    }
+    try:
+        encoded = json.dumps(envelope, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return
+    redis_client = local_cache_redis()
+    if redis_client is not None:
+        try:
+            redis_client.setex(
+                _audio_asset_catalog_redis_key(scope_key),
+                stale_ttl_seconds,
+                encoded,
+            )
+        except Exception:
+            pass
+    try:
+        cache_path = _audio_asset_catalog_ssd_path(scope_key)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(
+            cache_path,
+            encoded.encode("utf-8"),
+            prefix=".mp3-audio-catalog.",
+        )
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def clear_audio_asset_catalog_cache() -> None:
+    """Invalidate the process-local (and active persistent) audio catalog cache."""
+    with _audio_asset_catalog_cache_lock:
+        keys = list(_audio_asset_catalog_cache.keys())
+        _audio_asset_catalog_cache.clear()
+        _audio_asset_catalog_refreshing.clear()
+    if not _audio_asset_persistent_cache_enabled():
+        return
+    redis_client = local_cache_redis()
+    for scope_key in keys:
+        if redis_client is not None:
+            try:
+                redis_client.delete(_audio_asset_catalog_redis_key(scope_key))
+            except Exception:
+                pass
+        try:
+            _audio_asset_catalog_ssd_path(scope_key).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _escape_sql_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _discover_local_audio_candidates() -> Tuple[Path, Path, Optional[List[str]], Tuple[int, int]]:
+    end_db_transaction_before_external_io(
+        "MP3 audio catalog local file discovery",
+        remove=False,
+    )
+    return discover_local_cleaned_files(
+        "audio",
+        max_paths=AUDIO_ASSET_LOCAL_PATH_IN_LIMIT,
+    )
+
+
+def _build_audio_asset_catalog_snapshot(
+    local_scan: Optional[Tuple[Path, Path, Optional[List[str]], Tuple[int, int]]] = None,
+) -> Dict[str, Any]:
+    """Read only canonical assets matching local cleaned outputs; filter in memory."""
+    if local_scan is None:
+        local_scan = _discover_local_audio_candidates()
+    raw_root, resolved_root, candidate_paths, disk_fingerprint = local_scan
+
+    if candidate_paths is not None and not candidate_paths:
+        return {
+            "items": [],
+            "scanned": 0,
+            "pipeline_scanned": 0,
+            "synced_scanned": 0,
+            "skipped_missing": 0,
+            "truncated": False,
+            "built_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "disk_fingerprint": list(disk_fingerprint),
+            "output_root": str(resolved_root),
+        }
+
+    try:
+        query = (
             db.session.query(ContentPipelineAsset)
             .options(load_only(
                 ContentPipelineAsset.id,
@@ -507,6 +714,22 @@ def _build_audio_asset_catalog_snapshot() -> Dict[str, Any]:
                 ContentPipelineAsset.media_type == "audio",
                 ContentPipelineAsset.status == "cleaned",
             )
+        )
+        if candidate_paths is not None:
+            query = query.filter(ContentPipelineAsset.cleaned_path.in_(candidate_paths))
+        else:
+            root_prefixes = [f"{_escape_sql_like(str(resolved_root).rstrip('/'))}/%"]
+            raw_prefix = f"{_escape_sql_like(str(raw_root).rstrip('/'))}/%"
+            if raw_prefix not in root_prefixes:
+                root_prefixes.append(raw_prefix)
+            query = query.filter(
+                or_(*(
+                    ContentPipelineAsset.cleaned_path.like(prefix, escape="\\")
+                    for prefix in root_prefixes
+                ))
+            )
+        pipeline_rows = (
+            query
             .order_by(
                 ContentPipelineAsset.updated_at.desc(),
                 ContentPipelineAsset.created_at.desc(),
@@ -526,7 +749,10 @@ def _build_audio_asset_catalog_snapshot() -> Dict[str, Any]:
     skipped_missing = 0
     ready_assets: Dict[str, Tuple[ContentPipelineAsset, Dict[str, Any]]] = {}
     for asset in pipeline_rows:
-        item = _content_pipeline_audio_asset_row_payload(asset)
+        item = _content_pipeline_audio_asset_row_payload(
+            asset,
+            output_root=resolved_root,
+        )
         source_path = _normalized_audio_source_path(asset.source_path)
         if not item or not source_path:
             skipped_missing += 1
@@ -614,6 +840,7 @@ def _build_audio_asset_catalog_snapshot() -> Dict[str, Any]:
             row,
             canonical_asset=canonical[0],
             canonical_lookup_complete=True,
+            output_root=resolved_root,
         )
         if item:
             valid_items.append(item)
@@ -635,36 +862,158 @@ def _build_audio_asset_catalog_snapshot() -> Dict[str, Any]:
             or synced_scanned >= AUDIO_ASSET_CATALOG_SCAN_LIMIT
         ),
         "built_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "disk_fingerprint": list(disk_fingerprint),
+        "output_root": str(resolved_root),
     }
 
 
-def _get_audio_asset_catalog_snapshot(*, force_refresh: bool = False):
-    global _audio_asset_catalog_cache
-    ttl_seconds = _audio_asset_catalog_cache_ttl_seconds()
-    now = time.monotonic()
+def _schedule_audio_asset_catalog_refresh(
+    scope_key: Tuple[str, str],
+    *,
+    ttl_seconds: int,
+    stale_ttl_seconds: int,
+) -> bool:
+    if not _audio_asset_persistent_cache_enabled() or not has_app_context():
+        return False
+    app = current_app._get_current_object()
     with _audio_asset_catalog_cache_lock:
-        cached = _audio_asset_catalog_cache
-        if (
-            not force_refresh
-            and cached
-            and cached["expires_at"] > now
-        ):
-            return cached["snapshot"], True, max(
-                0,
-                int((now - cached["built_monotonic"]) * 1000),
-            ), ttl_seconds
+        if scope_key in _audio_asset_catalog_refreshing:
+            return False
+        _audio_asset_catalog_refreshing.add(scope_key)
 
-        snapshot = _build_audio_asset_catalog_snapshot()
+    def _run_refresh():
+        try:
+            with app.app_context():
+                snapshot = _build_audio_asset_catalog_snapshot()
+                now_mono = time.monotonic()
+                entry = {
+                    "snapshot": snapshot,
+                    "built_monotonic": now_mono,
+                    "cached_at_epoch": time.time(),
+                    "disk_fingerprint": tuple(snapshot.get("disk_fingerprint") or (0, 0)),
+                }
+                if ttl_seconds > 0:
+                    with _audio_asset_catalog_cache_lock:
+                        _audio_asset_catalog_cache[scope_key] = entry
+                    _store_persistent_audio_asset_catalog(
+                        scope_key,
+                        entry,
+                        stale_ttl_seconds=stale_ttl_seconds,
+                    )
+        except Exception as exc:
+            logger.warning("MP3 audio asset background refresh failed: %s", exc)
+        finally:
+            try:
+                release_db_session_quietly()
+            except Exception:
+                pass
+            with _audio_asset_catalog_cache_lock:
+                _audio_asset_catalog_refreshing.discard(scope_key)
+
+    threading.Thread(
+        target=_run_refresh,
+        name="mp3-audio-catalog-refresh",
+        daemon=True,
+    ).start()
+    return True
+
+
+def _get_audio_asset_catalog_snapshot(*, force_refresh: bool = False):
+    ttl_seconds = _audio_asset_catalog_cache_ttl_seconds()
+    stale_ttl_seconds = _audio_asset_catalog_stale_ttl_seconds(ttl_seconds)
+    local_scan = _discover_local_audio_candidates()
+    _raw_root, resolved_root, _candidate_paths, disk_fingerprint = local_scan
+    scope_key = (cache_db_scope(), str(resolved_root))
+    now = time.monotonic()
+
+    cached = None
+    tier = "ram"
+    if not force_refresh and ttl_seconds > 0:
+        with _audio_asset_catalog_cache_lock:
+            cached = _audio_asset_catalog_cache.get(scope_key)
+        if cached is None:
+            loaded = _load_persistent_audio_asset_catalog(
+                scope_key,
+                stale_ttl_seconds=stale_ttl_seconds,
+            )
+            if loaded is not None:
+                cached, tier = loaded
+                with _audio_asset_catalog_cache_lock:
+                    _audio_asset_catalog_cache[scope_key] = cached
+
+        if cached is not None:
+            age_seconds = max(0.0, now - cached["built_monotonic"])
+            age_ms = max(0, int(age_seconds * 1000))
+            disk_unchanged = cached.get("disk_fingerprint") == disk_fingerprint
+            if disk_unchanged and age_seconds < ttl_seconds:
+                return cached["snapshot"], True, age_ms, ttl_seconds, False, tier
+            if (
+                disk_unchanged
+                and age_seconds < stale_ttl_seconds
+                and _audio_asset_persistent_cache_enabled()
+            ):
+                _schedule_audio_asset_catalog_refresh(
+                    scope_key,
+                    ttl_seconds=ttl_seconds,
+                    stale_ttl_seconds=stale_ttl_seconds,
+                )
+                return cached["snapshot"], True, age_ms, ttl_seconds, True, tier
+
+    with _audio_asset_catalog_build_lock:
+        now = time.monotonic()
+        if not force_refresh and ttl_seconds > 0:
+            with _audio_asset_catalog_cache_lock:
+                rechecked = _audio_asset_catalog_cache.get(scope_key)
+            if (
+                rechecked is not None
+                and rechecked.get("disk_fingerprint") == disk_fingerprint
+                and (now - rechecked["built_monotonic"]) < ttl_seconds
+            ):
+                return (
+                    rechecked["snapshot"],
+                    True,
+                    max(0, int((now - rechecked["built_monotonic"]) * 1000)),
+                    ttl_seconds,
+                    False,
+                    "ram",
+                )
+        try:
+            snapshot = _build_audio_asset_catalog_snapshot(local_scan=local_scan)
+        except SQLAlchemyError as exc:
+            if cached is not None:
+                logger.warning(
+                    "MP3 audio catalog DB rebuild failed; serving stale snapshot: %s",
+                    exc,
+                )
+                return (
+                    cached["snapshot"],
+                    True,
+                    max(0, int((now - cached["built_monotonic"]) * 1000)),
+                    ttl_seconds,
+                    True,
+                    f"{tier}_stale_fallback",
+                )
+            raise
+
         built_monotonic = time.monotonic()
+        entry = {
+            "snapshot": snapshot,
+            "built_monotonic": built_monotonic,
+            "cached_at_epoch": time.time(),
+            "disk_fingerprint": disk_fingerprint,
+        }
+        with _audio_asset_catalog_cache_lock:
+            if ttl_seconds > 0:
+                _audio_asset_catalog_cache[scope_key] = entry
+            else:
+                _audio_asset_catalog_cache.pop(scope_key, None)
         if ttl_seconds > 0:
-            _audio_asset_catalog_cache = {
-                "snapshot": snapshot,
-                "built_monotonic": built_monotonic,
-                "expires_at": built_monotonic + ttl_seconds,
-            }
-        else:
-            _audio_asset_catalog_cache = None
-        return snapshot, False, 0, ttl_seconds
+            _store_persistent_audio_asset_catalog(
+                scope_key,
+                entry,
+                stale_ttl_seconds=stale_ttl_seconds,
+            )
+        return snapshot, False, 0, ttl_seconds, False, "db"
 
 
 def _audio_asset_matches_query(item: Dict[str, Any], query_text: str) -> bool:
@@ -699,7 +1048,7 @@ def list_audio_assets(
     tab_id = (tab_id or "").strip()
     scope = (scope or "all").strip().lower()
 
-    snapshot, cache_hit, cache_age_ms, cache_ttl_seconds = (
+    snapshot, cache_hit, cache_age_ms, cache_ttl_seconds, cache_stale, cache_tier = (
         _get_audio_asset_catalog_snapshot(force_refresh=force_refresh)
     )
     end_db_transaction_before_external_io(
@@ -737,6 +1086,8 @@ def list_audio_assets(
             "catalog_size": len(snapshot["items"]),
             "catalog_built_at": snapshot["built_at"],
             "catalog_cache_hit": cache_hit,
+            "catalog_cache_stale": cache_stale,
+            "catalog_cache_tier": cache_tier,
             "catalog_cache_age_ms": cache_age_ms,
             "catalog_cache_ttl_seconds": cache_ttl_seconds,
             "scope": "hot" if hot_only else "all",
@@ -1000,6 +1351,7 @@ def process_job(task_id: str, wait_hint: Optional[Dict[str, Any]] = None) -> boo
     workflow = task.params.get(FEATURE_NAME) or {}
     selected_video_roles = set(workflow.get("video_roles") or DEFAULT_VIDEO_SPEEDS)
     generate_subtitles = _workflow_generate_subtitles(workflow, task.result)
+    export_params = workflow.get("export_params") if isinstance(workflow.get("export_params"), dict) else None
     audio = workflow.get("audio") if isinstance(workflow.get("audio"), dict) else {}
     task_key = task.id
     audio_path = _resolve_project_path(audio.get("path"))
@@ -1364,6 +1716,7 @@ def process_job(task_id: str, wait_hint: Optional[Dict[str, Any]] = None) -> boo
                         role="xiaojunjun_landscape",
                         aspect_ratio="16:9",
                         generate_subtitles=generate_subtitles,
+                        export_params=export_params,
                         force_new=force_video_regenerate,
                         created_not_before=force_video_regenerate_at,
                     )
@@ -1423,6 +1776,7 @@ def process_job(task_id: str, wait_hint: Optional[Dict[str, Any]] = None) -> boo
                         role="ciketc_vertical",
                         aspect_ratio="9:16",
                         generate_subtitles=generate_subtitles,
+                        export_params=export_params,
                         force_new=force_video_regenerate,
                         created_not_before=force_video_regenerate_at,
                     )
@@ -1445,6 +1799,7 @@ def process_job(task_id: str, wait_hint: Optional[Dict[str, Any]] = None) -> boo
                 task_key, user_id=user_id, audio=audio, plan=plan, cover=wsj_cover,
                 generate_subtitles=generate_subtitles, audio_signature=audio_signatures["wsj_4_3"],
                 force_video_regenerate_at=force_video_regenerate_at,
+                export_params=export_params,
             )
         else:
             wsj_summary = {"status": "skipped", "reason": "not_selected"}
@@ -3844,7 +4199,7 @@ def _write_data_url(
 
 def _run_wsj_video(
     parent_id, *, user_id, audio, plan, cover, generate_subtitles, audio_signature,
-    force_video_regenerate_at,
+    force_video_regenerate_at, export_params=None,
 ):
     label = "wsj_video"
     spec = _publisher_video_spec_for_label(label)
@@ -3872,6 +4227,7 @@ def _run_wsj_video(
             child = create_publisher_video_task(
                 parent_id=parent_id, user_id=user_id, audio=audio, plan=plan,
                 image_path=cover["path"], **spec, generate_subtitles=generate_subtitles,
+                export_params=export_params,
                 force_new=cutoff is not None, created_not_before=cutoff,
             )
         _record_child(parent_id, label, _task_public_summary(child))
@@ -3894,6 +4250,7 @@ def create_publisher_video_task(
     role: str,
     aspect_ratio: str,
     generate_subtitles: bool = False,
+    export_params: Optional[Dict[str, Any]] = None,
     force_new: bool = False,
     created_not_before: Optional[datetime] = None,
 ) -> PublicationTask:
@@ -3959,8 +4316,11 @@ def create_publisher_video_task(
             "audio_signature": audio_signature,
         },
     }
+    child_export_params = dict(export_params) if isinstance(export_params, dict) else {}
     if role == "wsj_4_3":
-        params["export_params"] = {"aspect_ratio": "4:3"}
+        child_export_params["aspect_ratio"] = "4:3"
+    if child_export_params:
+        params["export_params"] = child_export_params
     child = PublicationTask(
         status="pending",
         current_step="queued",
@@ -6373,10 +6733,14 @@ def _content_pipeline_source_label(source_mode: Any) -> str:
     return labels.get(str(source_mode or "").strip().lower(), "内容流水线")
 
 
-def _content_pipeline_audio_asset_row_payload(row) -> Optional[Dict[str, Any]]:
+def _content_pipeline_audio_asset_row_payload(
+    row,
+    *,
+    output_root: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
     if not row:
         return None
-    resolution = resolve_cleaned_asset(row, media_type="audio")
+    resolution = resolve_cleaned_asset(row, media_type="audio", output_root=output_root)
     path = resolution.path
     if resolution.state != "ready" or not path:
         return None
@@ -6464,6 +6828,7 @@ def _audio_asset_row_payload(
     *,
     canonical_asset=None,
     canonical_lookup_complete: bool = False,
+    output_root: Optional[Path] = None,
 ) -> Optional[Dict[str, Any]]:
     if not row:
         return None
@@ -6472,7 +6837,7 @@ def _audio_asset_row_payload(
         asset = _canonical_audio_asset_by_source_path(
             getattr(row, "local_path", None)
         )
-    resolution = resolve_cleaned_asset(asset, media_type="audio")
+    resolution = resolve_cleaned_asset(asset, media_type="audio", output_root=output_root)
     path = resolution.path
     if resolution.state != "ready" or not path:
         return None
