@@ -254,7 +254,8 @@ def create_app(config_class=Config, *, register_apis=True):
                      "X-Insights-Refresh",
                  ],
                  methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-                 supports_credentials=True)
+                 supports_credentials=True,
+                 max_age=3600)
 
     limiter.init_app(app)
     

@@ -1,6 +1,9 @@
-from flask import Blueprint, request, jsonify
+from pathlib import Path
+
+from flask import Blueprint, request, jsonify, send_file
 from models import db, DownloadTask
 from services.runtime_guard import apply_async_after_db_release
+from services.download_service import download_service
 from tasks.downloader import download_video_task
 import logging
 from datetime import datetime
@@ -74,6 +77,30 @@ def get_task_status(task_id):
         })
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
+
+@bp.route('/task/<task_id>/download', methods=['GET'])
+def download_task_file(task_id):
+    """Return a completed task's output as a browser download."""
+    task = DownloadTask.query.get(task_id)
+    if not task:
+        return jsonify({'success': False, 'error': 'Task not found'}), 404
+    if task.status != 'completed' or not task.filepath:
+        return jsonify({'success': False, 'error': 'Download file is not ready'}), 409
+
+    download_root = Path(download_service.download_dir).resolve()
+    filepath = Path(task.filepath).resolve()
+    try:
+        filepath.relative_to(download_root)
+    except ValueError:
+        return jsonify({'success': False, 'error': 'Download file not found'}), 404
+    if not filepath.is_file():
+        return jsonify({'success': False, 'error': 'Download file not found'}), 404
+
+    return send_file(
+        filepath,
+        as_attachment=True,
+        download_name=task.filename or filepath.name,
+    )
 
 @bp.route('/task/<task_id>/cancel', methods=['POST'])
 def cancel_task(task_id):

@@ -945,6 +945,97 @@ class Mp3VideoUploadApiTest(unittest.TestCase):
             enqueue_regenerate.call_args.kwargs["enqueue_error_prefix"],
         )
 
+    def test_list_jobs_combines_count_and_page_rows_into_one_query(self):
+        mp3_api._clear_job_list_cache()
+        for index in range(3):
+            db.session.add(
+                PublicationTask(
+                    id=f"mp3-single-query-{index}",
+                    status="completed",
+                    current_step="done",
+                    progress=100,
+                    params={
+                        "feature": "mp3_video_workflow",
+                        "user_id": "user-1",
+                        "mp3_video_workflow": {
+                            "metadata": {"title": f"任务 {index}"},
+                            "audio": {"filename": f"a-{index}.mp3"},
+                        },
+                    },
+                    result={"logs": []},
+                )
+            )
+        db.session.commit()
+        db.session.remove()
+
+        statements = []
+
+        def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(" ".join(statement.lower().split()))
+
+        event.listen(db.engine, "before_cursor_execute", capture)
+        try:
+            with self.app.test_request_context(
+                "/api/mp3-video-workflows/jobs?page=1&per_page=2"
+            ):
+                response = mp3_api.list_jobs.__wrapped__(SimpleNamespace(id="user-1"))
+        finally:
+            event.remove(db.engine, "before_cursor_execute", capture)
+            mp3_api._clear_job_list_cache()
+
+        payload = response.get_json()
+        self.assertTrue(payload["success"])
+        self.assertEqual(3, payload["data"]["pagination"]["total"])
+        self.assertEqual(2, payload["data"]["pagination"]["pages"])
+        self.assertEqual(2, len(payload["data"]["items"]))
+        task_selects = [
+            statement
+            for statement in statements
+            if statement.startswith("select") and " from publication_tasks " in statement
+        ]
+        self.assertEqual(1, len(task_selects), task_selects)
+        self.assertIn("over (", task_selects[0])
+
+    def test_audio_assets_can_inline_workflow_stats_when_requested(self):
+        catalog = {
+            "items": [{"attachment_id": "pipeline:asset-inline-1"}],
+            "pagination": {
+                "catalog_cache_hit": True,
+                "catalog_cache_age_ms": 12,
+            },
+        }
+        expected_stats = {
+            "pipeline:asset-inline-1": {
+                "has_workflow": True,
+                "total": 2,
+                "succeeded": 2,
+                "failed": 0,
+                "running": 0,
+                "latest": {"job_id": "job-1", "status": "succeeded"},
+            }
+        }
+        with (
+            self.app.test_request_context(
+                "/api/mp3-video-workflows/audio-assets?page=1&include_workflow_stats=1"
+            ),
+            patch.object(mp3_api, "list_audio_assets", return_value=catalog),
+            patch.object(
+                mp3_api,
+                "_audio_asset_workflow_stats",
+                return_value=expected_stats,
+            ) as stats_mock,
+        ):
+            response = mp3_api.audio_assets.__wrapped__(SimpleNamespace(id="user-1"))
+
+        payload = response.get_json()
+        self.assertTrue(payload["success"])
+        stats_mock.assert_called_once_with(["pipeline:asset-inline-1"], user_id="user-1")
+        self.assertEqual(expected_stats, payload["data"]["workflow_stats"])
+        self.assertEqual(
+            expected_stats["pipeline:asset-inline-1"],
+            payload["data"]["items"][0]["workflow"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -46,7 +46,12 @@ class CleanedOutputRegistration:
         return len(self.failed_asset_ids)
 
 
-def resolve_cleaned_asset(asset, *, media_type: str) -> CanonicalAssetResolution:
+def resolve_cleaned_asset(
+    asset,
+    *,
+    media_type: str,
+    output_root: Path | None = None,
+) -> CanonicalAssetResolution:
     """Return the verified cleaned file for a canonical media asset.
 
     A successful clean never falls back to the input download path.  This is
@@ -58,7 +63,11 @@ def resolve_cleaned_asset(asset, *, media_type: str) -> CanonicalAssetResolution
         return CanonicalAssetResolution(None, "missing", "asset_not_found", asset)
     if str(getattr(asset, "status", "") or "").lower() != "cleaned":
         return CanonicalAssetResolution(None, "processing", "clean_not_completed", asset)
-    path = _validated_cleaned_path(getattr(asset, "cleaned_path", None), normalized_type)
+    path = _validated_cleaned_path(
+        getattr(asset, "cleaned_path", None),
+        normalized_type,
+        output_root=output_root,
+    )
     if path is None:
         return CanonicalAssetResolution(
             None,
@@ -284,18 +293,86 @@ def _normalize_media_type(media_type: str) -> str:
     return normalized
 
 
-def _output_root() -> Path:
+def _raw_output_root() -> Path:
     return Path(
         os.getenv("CONTENT_PIPELINE_OUTPUT_ROOT") or DEFAULT_OUTPUT_ROOT
-    ).expanduser().resolve()
+    ).expanduser()
 
 
-def _validated_cleaned_path(value: str | Path | None, media_type: str) -> Path | None:
+def _output_root() -> Path:
+    return _raw_output_root().resolve()
+
+
+def discover_local_cleaned_files(
+    media_type: str,
+    *,
+    max_paths: int | None = None,
+) -> tuple[Path, Path, list[str] | None, tuple[int, int]]:
+    """Scan local cleaned output directory once and return candidate DB paths.
+
+    Returns ``(raw_root, resolved_root, candidate_paths, (file_count, max_mtime_ns))``.
+    When ``max_paths`` is exceeded, ``candidate_paths`` is returned as ``None`` so
+    callers can fall back to an output-root prefix query instead of an oversized
+    SQL ``IN`` clause.
+    """
+    normalized_type = _normalize_media_type(media_type)
+    allowed_exts = MEDIA_EXTENSIONS[normalized_type]
+    raw_root = _raw_output_root()
+    try:
+        resolved_root = raw_root.resolve()
+    except OSError:
+        return raw_root, raw_root, [], (0, 0)
+
+    if not resolved_root.exists() or not resolved_root.is_dir():
+        return raw_root, resolved_root, [], (0, 0)
+
+    raw_root_str = str(raw_root)
+    resolved_root_str = str(resolved_root)
+    include_raw_alias = raw_root_str != resolved_root_str
+
+    candidate_paths: list[str] | None = []
+    file_count = 0
+    max_mtime_ns = 0
+
+    for dirpath, _dirnames, filenames in os.walk(resolved_root_str):
+        for filename in filenames:
+            ext = os.path.splitext(filename)[1].lower()
+            if ext not in allowed_exts:
+                continue
+            full_path = os.path.join(dirpath, filename)
+            try:
+                st = os.stat(full_path)
+            except OSError:
+                continue
+            if st.st_size <= 0:
+                continue
+            file_count += 1
+            mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))
+            if mtime_ns > max_mtime_ns:
+                max_mtime_ns = mtime_ns
+            if candidate_paths is None:
+                continue
+            candidate_paths.append(full_path)
+            if include_raw_alias:
+                rel = os.path.relpath(full_path, resolved_root_str)
+                candidate_paths.append(os.path.join(raw_root_str, rel))
+            if max_paths is not None and len(candidate_paths) > max_paths:
+                candidate_paths = None
+
+    return raw_root, resolved_root, candidate_paths, (file_count, max_mtime_ns)
+
+
+def _validated_cleaned_path(
+    value: str | Path | None,
+    media_type: str,
+    *,
+    output_root: Path | None = None,
+) -> Path | None:
     path = _normalized_path(value)
     if not path:
         return None
     candidate = Path(path)
-    root = _output_root()
+    root = output_root if output_root is not None else _output_root()
     try:
         candidate.relative_to(root)
     except ValueError:
@@ -353,6 +430,7 @@ __all__ = [
     "backfill_task_cleaned_outputs",
     "CanonicalAssetResolution",
     "CleanedOutputRegistration",
+    "discover_local_cleaned_files",
     "register_cleaned_outputs",
     "resolve_asset_reference",
     "resolve_cleaned_asset",

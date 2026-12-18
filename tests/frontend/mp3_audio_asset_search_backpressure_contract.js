@@ -123,10 +123,58 @@ async function testWorkerBadgeUsesRuntimeOnlyStatus() {
     ]);
 }
 
+async function testInlineWorkflowStatsSkipsWaterfallRequest() {
+    const page = Object.create(Page.prototype);
+    const paths = [];
+    let fallbackStatsCalls = 0;
+    page.audioAssetPage = 1;
+    page.audioAssetPerPage = 10;
+    page.audioAssetPagination = { page: 1, per_page: 10, has_more: false };
+    page.audioAssetScope = 'all';
+    page.audioAssetRequestSeq = 0;
+    page.audioAssetClientId = 'client-inline';
+    page.audioAssetClientInFlight = 0;
+    page.audioAssetLoadPromise = null;
+    page.audioAssetPendingLoad = null;
+    page.audioAssetsLoading = false;
+    page.audioAssets = [];
+    page.selectedAudioAsset = null;
+    page.els = {
+        audioAssetSearch: { value: '' },
+        audioAssetSummary: { textContent: '' },
+        audioAssetList: { innerHTML: '' },
+        audioAssetPagination: { innerHTML: '' },
+    };
+    page.renderAudioAssetTabs = () => {};
+    page.renderAudioAssets = () => {};
+    page.loadAudioAssetWorkflowStats = () => { fallbackStatsCalls += 1; };
+    page.request = async (requestPath) => {
+        paths.push(requestPath);
+        return {
+            data: {
+                items: [{ attachment_id: 'pipeline:a1', filename: 'a1.mp3' }],
+                workflow_stats: {
+                    'pipeline:a1': { has_workflow: true, total: 1, succeeded: 1, failed: 0, running: 0, latest: { status: 'succeeded' } },
+                },
+                pagination: { page: 1, per_page: 10, has_more: false },
+            },
+        };
+    };
+
+    await page.loadAudioAssets({ page: 1, silent: true, trigger: 'initial' });
+
+    assert.equal(paths.length, 1);
+    assert.match(paths[0], /include_workflow_stats=1(?:&|$)/);
+    assert.equal(fallbackStatsCalls, 0, 'inline workflow_stats must avoid the extra waterfall HTTP request');
+    assert.equal(page.audioAssets[0].workflow_loading, false);
+    assert.equal(page.audioAssets[0].workflow.total, 1);
+}
+
 Promise.resolve()
     .then(testCompositionInputWaitsForCommittedText)
     .then(testSlowSearchesCollapseToTheLatestQuery)
     .then(testWorkerBadgeUsesRuntimeOnlyStatus)
+    .then(testInlineWorkflowStatsSkipsWaterfallRequest)
     .then(() => console.log('mp3 audio asset search backpressure contract: ok'))
     .catch((error) => {
         console.error(error);

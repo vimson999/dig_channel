@@ -387,6 +387,149 @@ class Mp3VideoAudioAssetMergeTest(unittest.TestCase):
         self.assertTrue(transaction_states)
         self.assertFalse(any(transaction_states), transaction_states)
 
+    def test_audio_asset_catalog_filters_to_local_disk_files_and_skips_foreign_rows(self):
+        """Query must constrain content_pipeline_assets to local files and ignore other hosts."""
+        cleaned_path = self.output_root / "batch-7" / "audio_cleaned" / "本机文件.mp3"
+        cleaned_path.parent.mkdir(parents=True)
+        cleaned_path.write_bytes(b"local-cleaned-audio")
+        task = PublicationTask(
+            status="completed",
+            current_step="done",
+            progress=100,
+            params={"feature": "content_audio_clean"},
+        )
+        db.session.add(task)
+        db.session.flush()
+        local_asset = ContentPipelineAsset(
+            media_type="audio",
+            content_sha256="7" * 64,
+            canonical_task_id=str(task.id),
+            source_path=str(Path(self.temp_dir.name) / "local-source.mp3"),
+            filename=cleaned_path.name,
+            source_mode="web_upload",
+            status="cleaned",
+            cleaned_path=str(cleaned_path),
+            cleaned_sha256="8" * 64,
+            cleaned_bytes=cleaned_path.stat().st_size,
+        )
+        foreign_assets = [
+            ContentPipelineAsset(
+                media_type="audio",
+                content_sha256=f"{index:064x}",
+                canonical_task_id=str(task.id),
+                source_path=f"/Users/other-host/3---work/raw-{index}.mp3",
+                filename=f"foreign-{index}.mp3",
+                source_mode="web_upload",
+                status="cleaned",
+                cleaned_path=f"/Users/other-host/3---work/runtime/content_pipeline/batches/b{index}/audio_cleaned/foreign-{index}.mp3",
+                cleaned_sha256=f"{index + 1000:064x}",
+                cleaned_bytes=1234,
+            )
+            for index in range(1, 25)
+        ]
+        db.session.add_all([local_asset, *foreign_assets])
+        db.session.commit()
+
+        statements = []
+
+        def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(" ".join(statement.lower().split()))
+
+        event.listen(db.engine, "before_cursor_execute", capture)
+        try:
+            payload = list_audio_assets(page=1, per_page=10, scope="all")
+        finally:
+            event.remove(db.engine, "before_cursor_execute", capture)
+
+        canonical_selects = [
+            statement
+            for statement in statements
+            if statement.startswith("select") and " from content_pipeline_assets " in statement
+        ]
+        self.assertEqual([f"pipeline:{local_asset.id}"], [item["attachment_id"] for item in payload["items"]])
+        self.assertEqual(1, payload["pagination"]["scanned"])
+        self.assertEqual(0, payload["pagination"]["skipped_missing"])
+        self.assertEqual(1, len(canonical_selects), canonical_selects)
+        self.assertIn("cleaned_path in", canonical_selects[0])
+
+    def test_audio_asset_catalog_skips_db_when_local_output_root_has_no_audio_files(self):
+        """Empty local output root must short-circuit without querying remote Postgres."""
+        self.output_root.mkdir(parents=True, exist_ok=True)
+        statements = []
+
+        def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(" ".join(statement.lower().split()))
+
+        event.listen(db.engine, "before_cursor_execute", capture)
+        try:
+            payload = list_audio_assets(page=1, per_page=10, scope="all")
+        finally:
+            event.remove(db.engine, "before_cursor_execute", capture)
+
+        self.assertEqual([], payload["items"])
+        self.assertEqual(0, payload["pagination"]["scanned"])
+        self.assertEqual([], [s for s in statements if "content_pipeline_assets" in s])
+
+    def test_audio_asset_catalog_detects_new_local_file_without_waiting_for_ttl(self):
+        """Adding a new cleaned MP3 on disk changes the local fingerprint and refreshes immediately."""
+        first_path = self.output_root / "batch-8" / "audio_cleaned" / "第一条.mp3"
+        first_path.parent.mkdir(parents=True)
+        first_path.write_bytes(b"first-audio")
+        task = PublicationTask(
+            status="completed",
+            current_step="done",
+            progress=100,
+            params={"feature": "content_audio_clean"},
+        )
+        db.session.add(task)
+        db.session.flush()
+        task_id = str(task.id)
+        first_asset = ContentPipelineAsset(
+            media_type="audio",
+            content_sha256="a1" * 32,
+            canonical_task_id=task_id,
+            source_path=str(Path(self.temp_dir.name) / "first.mp3"),
+            filename=first_path.name,
+            source_mode="web_upload",
+            status="cleaned",
+            cleaned_path=str(first_path),
+            cleaned_sha256="b1" * 32,
+            cleaned_bytes=first_path.stat().st_size,
+        )
+        db.session.add(first_asset)
+        db.session.flush()
+        first_asset_id = str(first_asset.id)
+        db.session.commit()
+
+        initial = list_audio_assets(page=1, per_page=10, scope="all")
+        self.assertEqual([f"pipeline:{first_asset_id}"], [item["attachment_id"] for item in initial["items"]])
+
+        second_path = self.output_root / "batch-9" / "audio_cleaned" / "第二条.mp3"
+        second_path.parent.mkdir(parents=True)
+        second_path.write_bytes(b"second-audio")
+        second_asset = ContentPipelineAsset(
+            media_type="audio",
+            content_sha256="a2" * 32,
+            canonical_task_id=task_id,
+            source_path=str(Path(self.temp_dir.name) / "second.mp3"),
+            filename=second_path.name,
+            source_mode="web_upload",
+            status="cleaned",
+            cleaned_path=str(second_path),
+            cleaned_sha256="b2" * 32,
+            cleaned_bytes=second_path.stat().st_size,
+        )
+        db.session.add(second_asset)
+        db.session.flush()
+        second_asset_id = str(second_asset.id)
+        db.session.commit()
+
+        updated = list_audio_assets(page=1, per_page=10, scope="all")
+        self.assertEqual(
+            {f"pipeline:{first_asset_id}", f"pipeline:{second_asset_id}"},
+            {item["attachment_id"] for item in updated["items"]},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

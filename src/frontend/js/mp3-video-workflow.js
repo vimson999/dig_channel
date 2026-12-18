@@ -417,6 +417,7 @@ class Mp3VideoWorkflowPage {
                 page: String(page),
                 per_page: String(this.audioAssetPerPage),
                 scope: this.audioAssetScope,
+                include_workflow_stats: '1',
                 client_id: this.audioAssetClientId,
                 client_seq: String(seq),
                 client_trigger: String(trigger || 'manual'),
@@ -427,14 +428,25 @@ class Mp3VideoWorkflowPage {
             const result = await this.request(`/api/mp3-video-workflows/audio-assets?${params.toString()}`, { timeoutMs: 20000 });
             if (seq !== this.audioAssetRequestSeq) return;
             this.audioAssetsLoading = false;
+            const inlineStats = result.data?.workflow_stats;
+            const hasInlineStats = Boolean(inlineStats && typeof inlineStats === 'object');
             this.audioAssets = (result.data?.items || result.items || []).map((item) => ({
                 ...item,
-                workflow_loading: true,
+                workflow_loading: !hasInlineStats,
+                workflow_load_error: false,
+                workflow: hasInlineStats
+                    ? (inlineStats[item.attachment_id] || item.workflow || null)
+                    : (item.workflow || null),
             }));
             this.audioAssetPagination = result.data?.pagination || { page, per_page: this.audioAssetPerPage, has_more: false, scope: this.audioAssetScope };
             this.audioAssetPage = this.audioAssetPagination.page || page;
-            this.renderAudioAssets();
-            this.loadAudioAssetWorkflowStats(this.audioAssets);
+            if (hasInlineStats) {
+                this.syncSelectedAudioAssetFromList();
+                this.renderAudioAssets();
+            } else {
+                this.renderAudioAssets();
+                this.loadAudioAssetWorkflowStats(this.audioAssets);
+            }
         } catch (error) {
             if (seq !== this.audioAssetRequestSeq) return;
             this.audioAssetsLoading = false;

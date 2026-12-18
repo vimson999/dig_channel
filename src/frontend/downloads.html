@@ -71,6 +71,12 @@
             } catch (e) { console.error('Failed to load tasks', e); }
         }
 
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, char => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[char]);
+        }
+
         function renderTasks() {
             const list = document.getElementById('taskList');
             if (tasks.length === 0) return;
@@ -81,6 +87,13 @@
                 const isFailed = task.status === 'failed';
                 const isCancelled = task.status === 'cancelled';
                 const isActive = ['pending', 'downloading', 'processing'].includes(task.status);
+                const taskId = escapeHtml(task.id);
+                const title = escapeHtml(task.title || task.url);
+                const url = escapeHtml(task.url);
+                const thumbnail = escapeHtml(task.thumbnail || '');
+                const filename = escapeHtml(task.filename || '');
+                const filepath = escapeHtml(task.filepath || '');
+                const errorMessage = escapeHtml(task.error_message || '');
                 
                 let statusBadge = '';
                 if (isDownloading) statusBadge = '<span class="px-2 py-1 bg-blue-100 text-blue-600 text-xs font-bold rounded">下载中</span>';
@@ -92,14 +105,14 @@
                 return `
                 <div class="glass-card flex gap-6 items-center">
                     <div class="w-40 h-24 bg-slate-200 rounded-lg overflow-hidden flex-shrink-0 shadow-sm">
-                        ${task.thumbnail ? `<img src="${task.thumbnail}" class="w-full h-full object-cover">` : '<div class="w-full h-full flex items-center justify-center text-slate-400"><i class="fas fa-video text-2xl"></i></div>'}
+                        ${thumbnail ? `<img src="${thumbnail}" class="w-full h-full object-cover">` : '<div class="w-full h-full flex items-center justify-center text-slate-400"><i class="fas fa-video text-2xl"></i></div>'}
                     </div>
                     <div class="flex-1 min-w-0">
                         <div class="flex justify-between items-start mb-2">
-                            <h3 class="font-bold text-slate-800 truncate pr-4" title="${task.title}">${task.title || task.url}</h3>
+                            <h3 class="font-bold text-slate-800 truncate pr-4" title="${title}">${title}</h3>
                             <div class="flex items-center gap-2"><span class="px-2 py-1 bg-violet-50 text-violet-600 text-xs font-bold rounded">${typeLabels[task.download_type || 'video'] || '视频'}</span>${statusBadge}</div>
                         </div>
-                        <p class="text-xs text-slate-400 mb-4 truncate">${task.url}</p>
+                        <p class="text-xs text-slate-400 mb-4 truncate">${url}</p>
                         
                         ${isDownloading ? `
                         <div class="space-y-2">
@@ -114,31 +127,35 @@
                         ` : ''}
 
                         ${isCompleted ? `
-                        <div class="flex items-center gap-4 text-xs text-slate-500">
-                            <span><i class="far fa-file mr-1"></i> ${task.filename}</span>
+                        <div class="flex flex-wrap items-center gap-4 text-xs text-slate-500">
+                            <span><i class="far fa-file mr-1"></i> ${filename}</span>
                             <span><i class="far fa-hdd mr-1"></i> ${(task.file_size / (1024*1024)).toFixed(1)} MB</span>
                             <span class="text-emerald-500"><i class="fas fa-check-circle mr-1"></i> 下载成功</span>
                         </div>
+                        <p class="mt-2 text-[11px] text-slate-400 break-all"><i class="fas fa-folder-open mr-1"></i>保存位置：${filepath || '未知'}</p>
                         ` : ''}
 
                         ${isFailed ? `
                         <div class="text-xs text-red-500 font-medium">
-                            <i class="fas fa-exclamation-triangle mr-1"></i> 错误: ${task.error_message}
+                            <i class="fas fa-exclamation-triangle mr-1"></i> 错误: ${errorMessage}
                         </div>
                         ` : ''}
                     </div>
                     <div class="flex gap-2">
                         ${isActive ? `
-                        <button onclick="cancelTask('${task.id}')" class="p-2 text-slate-400 hover:text-amber-600 transition-colors" title="停止任务">
+                        <button onclick="cancelTask('${taskId}')" class="p-2 text-slate-400 hover:text-amber-600 transition-colors" title="停止任务">
                             <i class="fas fa-stop-circle"></i>
                         </button>
                         ` : ''}
-                        ${isCompleted ? `
-                        <button onclick="copyPath('${task.filepath}')" class="p-2 text-slate-400 hover:text-blue-500 transition-colors" title="复制路径">
+                        ${isCompleted && task.filepath ? `
+                        <a href="${API_BASE}/downloader/task/${encodeURIComponent(task.id)}/download" class="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 transition-colors text-sm font-semibold whitespace-nowrap" title="下载到电脑">
+                            <i class="fas fa-download"></i><span>下载到电脑</span>
+                        </a>
+                        <button data-copy-path="${filepath}" class="p-2 text-slate-400 hover:text-blue-500 transition-colors" title="复制服务器文件路径">
                             <i class="fas fa-copy"></i>
                         </button>
                         ` : ''}
-                        <button onclick="deleteTask('${task.id}')" class="p-2 text-slate-400 hover:text-red-500 transition-colors">
+                        <button onclick="deleteTask('${taskId}')" class="p-2 text-slate-400 hover:text-red-500 transition-colors" title="删除记录">
                             <i class="fas fa-trash-alt"></i>
                         </button>
                     </div>
@@ -203,6 +220,10 @@
 
         document.getElementById('downloadBtn').addEventListener('click', submitDownload);
         document.getElementById('videoUrl').addEventListener('keypress', e => { if (e.key === 'Enter') submitDownload(); });
+        document.getElementById('taskList').addEventListener('click', e => {
+            const button = e.target.closest('[data-copy-path]');
+            if (button) copyPath(button.dataset.copyPath);
+        });
 
         // Polling
         setInterval(loadTasks, 3000);
