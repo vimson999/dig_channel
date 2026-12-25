@@ -93,6 +93,44 @@ def test_product_ranking_separates_platform_scope_and_account_scope(env):
     assert platform_scope['items'][0]['sales_delta'] == '25'
 
 
+def test_account_trends_supports_platform_metric_and_date_filter(env):
+    import copy
+    client, session = env
+    from test_book_commerce_ingest import payload
+    day1 = payload()
+    day1['accounts'][0]['platform'] = 'douyin'
+    day1['accounts'][0]['observed_at'] = '2026-11-17T12:00:00+08:00'
+    day1['observations'][0]['observed_at'] = '2026-11-17T12:00:00+08:00'
+    day1['observations'][0]['values'] = {'total_sales': 100, 'buyers_count': 80}
+    day1['observations'][0]['quality'] = {'total_sales': 'exact', 'buyers_count': 'exact'}
+    import_batch(session, day1, actor_id=1, idempotency_key='t1')
+
+    day2 = copy.deepcopy(day1)
+    day2['accounts'][0]['observed_at'] = '2026-11-18T12:00:00+08:00'
+    day2['observations'][0]['observed_at'] = '2026-11-18T12:00:00+08:00'
+    day2['observations'][0]['values'] = {'total_sales': 175, 'buyers_count': 130}
+    import_batch(session, day2, actor_id=1, idempotency_key='t2')
+
+    with patch('utils.auth_utils.get_current_user', return_value=SimpleNamespace(id=1, is_admin=True)):
+        res = client.get('/api/v1/book-commerce/accounts/trends?platform=douyin&metric=total_sales')
+        assert res.status_code == 200
+        body = res.get_json()['data']
+        assert body['total_accounts'] == 1
+        assert body['dates'] == ['2026-11-17', '2026-11-18']
+        acct = body['accounts'][0]
+        assert acct['platform'] == 'douyin'
+        assert acct['first_value'] == 100
+        assert acct['latest_value'] == 175
+        assert acct['delta'] == 75
+        assert acct['observation_count'] == 2
+
+        empty_wc = client.get('/api/v1/book-commerce/accounts/trends?platform=wechat_channels').get_json()['data']
+        assert empty_wc['total_accounts'] == 0
+
+        bad_metric = client.get('/api/v1/book-commerce/accounts/trends?metric=invalid')
+        assert bad_metric.status_code == 422
+
+
 def test_account_list_includes_latest_snapshot_with_observation_date(env):
     client, session = env
     from test_book_commerce_ingest import payload

@@ -13,22 +13,35 @@
         categoryIds: new Set(),
         accountOptions: [],
         accountId: '',
+        platform: '',
         isAdmin: false,
         mktTracks: [],
         mktSelectedTrack: '',
         mktAdvancedOpen: true,
-        contextData: null
+        contextData: null,
+        trends: {
+            chartType: 'delta',
+            deltaView: 'stacked',
+            metric: 'total_sales',
+            scope: 'delta_top10',
+            startDate: '2026-12-10',
+            endDate: '',
+            data: null,
+            selectedIds: null,
+            fallbackMode: false
+        }
     };
 
     let activeLoadController = null;
     let activeLoadSeq = 0;
+    let trendsChartInstance = null;
 
     const MKT_TRACK_CHOICES = ['养生中医', '国学哲学', '心理认知', '家庭教育', '历史人物', '经管职场AI', '人文生活', 'K12教辅', '综合读物'];
     const $ = id => document.getElementById(id);
 
     const mktStatusLabel = value => ({inbox: '待筛选', candidate: '拟测品', testing: '测品中', excluded: '已剔除'}[value] || value || '待筛选');
     const decisionLabel = value => ({pending: '待处理', saved: '已收藏', dismissed: '已忽略', to_research: '待研究'}[value] || value || '待处理');
-    const platformLabel = value => ({wechat_store: '微信小店', wechat_channels: '微信视频号'}[value] || value || '—');
+    const platformLabel = value => ({wechat_store: '微信小店', wechat_channels: '微信视频号', douyin: '抖音', xiaohongshu: '小红书'}[value] || value || '—');
 
     const qualityLabels = {
         exact: '精确值', rounded: '约数', lower_bound: '下限值', unknown: '未标注',
@@ -80,6 +93,7 @@
 
     const tabSubtitles = {
         accounts: '已采集对标账号的最新快照与赛道分布',
+        trends: '多账号时间 × 销量全景大图，支持折线趋势、分组柱状与区间净增排行',
         marketplace: '微信小店图书选品池，支持细分类目与佣金筛选',
         products: '按日度有效窗口统计的商品销量增量排行',
         videos: '按日度有效窗口统计的视频转发增量排行',
@@ -150,7 +164,11 @@
         if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json');
         const response = await fetch(base + path, {...options, headers, credentials: 'include'});
         const result = await response.json().catch(() => ({}));
-        if (!response.ok || !result.success) throw new Error(result.message || `请求失败（${response.status}）`);
+        if (!response.ok || !result.success) {
+            const err = new Error(result.message || `请求失败（${response.status}）`);
+            err.status = response.status;
+            throw err;
+        }
         return result.data;
     }
 
@@ -379,9 +397,10 @@
 
     function syncTabFilterVisibility() {
         const tab = state.tab;
+        if ($('platform-filter-label')) $('platform-filter-label').hidden = !['accounts', 'trends'].includes(tab);
         $('scope-label').hidden = tab !== 'products';
         $('decision-label').hidden = !['candidates', 'decisions'].includes(tab);
-        $('business-date-label').hidden = tab === 'decisions';
+        $('business-date-label').hidden = ['decisions', 'trends'].includes(tab);
         $('business-date-title').textContent = tab === 'accounts' ? '详情基准日期' : '业务日期';
         const visibleOption = $('decision-filter')?.querySelector('option[value="visible"]');
         if (visibleOption) {
@@ -396,7 +415,7 @@
     }
 
     function syncResetButtonVisibility() {
-        const hasFilters = state.categoryIds.size > 0 || Boolean(state.accountId);
+        const hasFilters = state.categoryIds.size > 0 || Boolean(state.accountId) || Boolean(state.platform);
         $('reset-filters').hidden = !hasFilters;
     }
 
@@ -779,6 +798,7 @@
         const top = node('div', null, 'intel-card-top');
 
         const badges = node('div', null, 'intel-badges');
+        if (row.platform) badges.append(node('span', platformLabel(row.platform), row.platform === 'douyin' ? 'tag tag-blue' : 'tag tag-muted'));
         if (row.location) badges.append(node('span', row.location, 'tag tag-muted'));
         if (row.is_ai_content === true) badges.append(node('span', 'AI 标注', 'tag tag-blue'));
         for (const cat of (row.categories || []).slice(0, 3)) {
@@ -1023,6 +1043,7 @@
         const params = new URLSearchParams({page: state.page, page_size: state.size});
         for (const categoryId of state.categoryIds) params.append('category_id', categoryId);
         if (state.accountId) params.set('account_id', state.accountId);
+        if (state.platform && tabAtStart === 'accounts') params.set('platform', state.platform);
         if (date && ['products', 'videos', 'candidates'].includes(tabAtStart)) params.set('date', date);
         if (tabAtStart === 'products') params.set('scope', $('scope').value);
         if (tabAtStart === 'candidates') params.set('decision', $('decision-filter').value);
@@ -1150,7 +1171,9 @@
     function resetStandardFilters() {
         state.categoryIds.clear();
         state.accountId = '';
+        state.platform = '';
         $('account-filter').value = '';
+        if ($('platform-filter')) $('platform-filter').value = '';
         $('category-options').querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = false; });
         state.page = 1;
         renderCategorySelection();
@@ -1706,6 +1729,960 @@
         });
     }
 
+    const TREND_PALETTE = [
+        '#1e624e', '#1d4ed8', '#d97706', '#dc2626', '#7c3aed',
+        '#0f766e', '#db2777', '#0284c7', '#65a30d', '#ea580c',
+        '#4f46e5', '#0d9488', '#be185d', '#2563eb', '#ca8a04',
+        '#475569', '#059669', '#9333ea', '#e11d48', '#0891b2'
+    ];
+
+    const TREND_METRICS = {
+        total_sales: '橱窗累计销量',
+        buyers_count: '跟买人数',
+        repeat_customers: '回头客数'
+    };
+
+    function destroyTrendsChart() {
+        if (trendsChartInstance) {
+            trendsChartInstance.destroy();
+            trendsChartInstance = null;
+        }
+    }
+
+    function parseMetricNum(raw) {
+        if (raw == null || raw === '' || typeof raw === 'boolean') return null;
+        const num = Number(String(raw).trim().replace(/,/g, ''));
+        return Number.isFinite(num) ? num : null;
+    }
+
+    function shortDateLabel(iso) {
+        if (!iso) return '—';
+        const parts = String(iso).slice(0, 10).split('-');
+        return parts.length === 3 ? `${parts[1]}-${parts[2]}` : String(iso);
+    }
+
+    function hexToRgba(hex, alpha) {
+        const clean = hex.replace('#', '');
+        const r = parseInt(clean.slice(0, 2), 16);
+        const g = parseInt(clean.slice(2, 4), 16);
+        const b = parseInt(clean.slice(4, 6), 16);
+        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+
+    async function fetchTrendsDataFallback(params, signal) {
+        const listParams = new URLSearchParams({page: 1, page_size: 100});
+        for (const cid of state.categoryIds) listParams.append('category_id', cid);
+        if (state.accountId) listParams.set('account_id', state.accountId);
+        const accountsRes = await api(`/accounts?${listParams}`, {signal});
+        let accounts = accountsRes.items || [];
+        if (state.platform) {
+            accounts = accounts.filter(a => a.platform === state.platform);
+        }
+        const metric = state.trends.metric;
+        const startDt = state.trends.startDate || '';
+        const endDt = state.trends.endDate || '';
+        const dateSet = new Set();
+        const series = [];
+
+        const concurrency = 6;
+        let cursor = 0;
+        async function worker() {
+            while (cursor < accounts.length) {
+                const idx = cursor++;
+                const acc = accounts[idx];
+                const hist = await api(`/accounts/${encodeURIComponent(acc.id)}/history?page=1&page_size=50`, {signal});
+                const obs = (hist.items || []).slice().sort((a, b) => {
+                    const cmpDate = String(a.business_date || '').localeCompare(String(b.business_date || ''));
+                    if (cmpDate !== 0) return cmpDate;
+                    return String(a.observed_at || '').localeCompare(String(b.observed_at || ''));
+                });
+                const points = {};
+                for (const row of obs) {
+                    const d = String(row.business_date || '').slice(0, 10);
+                    if (!d) continue;
+                    if (startDt && d < startDt) continue;
+                    if (endDt && d > endDt) continue;
+                    const val = parseMetricNum(row.values?.[metric]);
+                    if (val == null) continue;
+                    points[d] = val;
+                    dateSet.add(d);
+                }
+                const days = Object.keys(points).sort();
+                if (!days.length) continue;
+                const firstDate = days[0];
+                const latestDate = days[days.length - 1];
+                series.push({
+                    id: acc.id,
+                    name: acc.name,
+                    platform: acc.platform,
+                    categories: acc.categories || [],
+                    points,
+                    first_date: firstDate,
+                    first_value: points[firstDate],
+                    latest_date: latestDate,
+                    latest_value: points[latestDate],
+                    delta: days.length >= 2 ? points[latestDate] - points[firstDate] : null,
+                    observation_count: days.length
+                });
+            }
+        }
+        await Promise.all(Array.from({length: Math.min(concurrency, accounts.length || 1)}, worker));
+        series.sort((a, b) => {
+            const ad = a.delta != null ? 1 : 0;
+            const bd = b.delta != null ? 1 : 0;
+            if (ad !== bd) return bd - ad;
+            if (a.delta != null && b.delta != null && a.delta !== b.delta) return b.delta - a.delta;
+            if (a.latest_value !== b.latest_value) return b.latest_value - a.latest_value;
+            return String(a.name || '').localeCompare(String(b.name || ''));
+        });
+        return {
+            metric,
+            dates: Array.from(dateSet).sort(),
+            accounts: series,
+            total_accounts: series.length,
+            _fallback: true
+        };
+    }
+
+    const TREND_INTERVAL_PALETTE = [
+        '#94a3b8', '#7aa695', '#3d8b70', '#1e624e', '#0f766e',
+        '#1d4ed8', '#d97706', '#b45309', '#7c3aed', '#db2777'
+    ];
+
+    function daysBetweenIso(startIso, endIso) {
+        if (!startIso || !endIso) return 0;
+        const [y1, m1, d1] = String(startIso).slice(0, 10).split('-').map(Number);
+        const [y2, m2, d2] = String(endIso).slice(0, 10).split('-').map(Number);
+        if (!y1 || !y2) return 0;
+        const ms = Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1);
+        return Math.max(0, Math.round(ms / 86400000));
+    }
+
+    function enrichAccountStats(acc) {
+        const sortedDays = Object.keys(acc.points || {}).sort();
+        const daysSpan = daysBetweenIso(acc.first_date, acc.latest_date);
+        const avgPerDay = (acc.delta != null && daysSpan > 0) ? (acc.delta / daysSpan) : null;
+        const intervals = [];
+        for (let i = 1; i < sortedDays.length; i++) {
+            const from = sortedDays[i - 1];
+            const to = sortedDays[i];
+            const days = daysBetweenIso(from, to);
+            const delta = acc.points[to] - acc.points[from];
+            intervals.push({
+                from,
+                to,
+                days,
+                delta,
+                avgPerDay: days > 0 ? delta / days : null
+            });
+        }
+        return {...acc, sortedDays, daysSpan, avgPerDay, intervals};
+    }
+
+    function formatRate(val) {
+        if (val == null || !Number.isFinite(val)) return '—';
+        const rounded = Math.abs(val) >= 100 ? Math.round(val) : Math.round(val * 10) / 10;
+        const absText = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 1}).format(Math.abs(rounded));
+        if (rounded > 0) return `+${absText}/天`;
+        if (rounded < 0) return `-${absText}/天`;
+        return '0/天';
+    }
+
+    function buildIntervalBins(dates) {
+        const bins = [];
+        for (let i = 1; i < dates.length; i++) {
+            const from = dates[i - 1];
+            const to = dates[i];
+            bins.push({
+                key: `${from}->${to}`,
+                from,
+                to,
+                days: daysBetweenIso(from, to),
+                label: `${shortDateLabel(from)}→${shortDateLabel(to)}`
+            });
+        }
+        return bins;
+    }
+
+    function attributeIntervalsToBins(acc, bins) {
+        const bucket = bins.map(() => ({value: 0, spans: []}));
+        if (!bins.length) return bucket;
+        for (const seg of acc.intervals) {
+            let idx = bins.findIndex(b => b.to === seg.to);
+            if (idx === -1) idx = bins.findIndex(b => b.to >= seg.to);
+            if (idx === -1) idx = bins.length - 1;
+            const crossSpan = bins[idx].from !== seg.from;
+            bucket[idx].value += seg.delta;
+            bucket[idx].spans.push({...seg, crossSpan});
+        }
+        return bucket;
+    }
+
+    function createBarEndLabelPlugin(labelsByRow, fontFamily) {
+        return {
+            id: 'trendsBarEndLabels',
+            afterDatasetsDraw(chart) {
+                const {ctx, scales} = chart;
+                const yScale = scales.y;
+                if (!yScale) return;
+                ctx.save();
+                ctx.font = `600 11.5px ${fontFamily}`;
+                ctx.textBaseline = 'middle';
+                labelsByRow.forEach((entry, rowIdx) => {
+                    if (!entry) return;
+                    let maxX = chart.scales.x.getPixelForValue(0);
+                    let minX = maxX;
+                    chart.data.datasets.forEach((ds, dsIdx) => {
+                        const meta = chart.getDatasetMeta(dsIdx);
+                        if (meta.hidden) return;
+                        const el = meta.data[rowIdx];
+                        if (!el) return;
+                        const val = Number(ds.data[rowIdx] || 0);
+                        if (val >= 0 && el.x > maxX) maxX = el.x;
+                        if (val < 0 && el.x < minX) minX = el.x;
+                    });
+                    const y = yScale.getPixelForValue(rowIdx);
+                    ctx.fillStyle = entry.color || '#182724';
+                    if (entry.negative) {
+                        ctx.textAlign = 'right';
+                        ctx.fillText(entry.text, minX - 6, y);
+                    } else {
+                        ctx.textAlign = 'left';
+                        ctx.fillText(entry.text, maxX + 8, y);
+                    }
+                });
+                ctx.restore();
+            }
+        };
+    }
+
+    function pickScopedTrendAccounts(data) {
+        const all = (data?.accounts || []).map(enrichAccountStats);
+        if (state.accountId) return all;
+        if (state.trends.selectedIds instanceof Set) {
+            return all.filter(a => state.trends.selectedIds.has(a.id));
+        }
+        const byDeltaDesc = list => list.slice().sort((a, b) => {
+            const ad = a.delta != null ? 1 : 0;
+            const bd = b.delta != null ? 1 : 0;
+            if (ad !== bd) return bd - ad;
+            if (a.delta != null && b.delta != null && a.delta !== b.delta) return b.delta - a.delta;
+            return b.latest_value - a.latest_value;
+        });
+        const byRateDesc = list => list.slice().sort((a, b) => {
+            const ar = a.avgPerDay != null ? 1 : 0;
+            const br = b.avgPerDay != null ? 1 : 0;
+            if (ar !== br) return br - ar;
+            if (a.avgPerDay != null && b.avgPerDay != null && a.avgPerDay !== b.avgPerDay) return b.avgPerDay - a.avgPerDay;
+            return b.latest_value - a.latest_value;
+        });
+        const bySalesDesc = list => list.slice().sort((a, b) => b.latest_value - a.latest_value);
+        switch (state.trends.scope) {
+            case 'delta_top10': {
+                const multi = byDeltaDesc(all.filter(a => a.observation_count >= 2));
+                return (multi.length ? multi : bySalesDesc(all)).slice(0, 10);
+            }
+            case 'delta_top15': {
+                const multi = byDeltaDesc(all.filter(a => a.observation_count >= 2));
+                return (multi.length ? multi : bySalesDesc(all)).slice(0, 15);
+            }
+            case 'rate_top10': {
+                const multi = byRateDesc(all.filter(a => a.avgPerDay != null));
+                return (multi.length ? multi : bySalesDesc(all)).slice(0, 10);
+            }
+            case 'sales_top10': return bySalesDesc(all).slice(0, 10);
+            case 'sales_top20': return bySalesDesc(all).slice(0, 20);
+            case 'multi_only': return byDeltaDesc(all.filter(a => a.observation_count >= 2));
+            case 'all':
+            default: return bySalesDesc(all);
+        }
+    }
+
+    function renderTrendsView() {
+        destroyTrendsChart();
+        const data = state.trends.data;
+        const container = $('content');
+        if (!data || !(data.accounts || []).length) {
+            $('result-count').textContent = '共 0 个账号';
+            const emptyBox = renderEmptyResults({});
+            if (state.trends.startDate || state.trends.endDate) {
+                const actions = emptyBox.querySelector('.empty-actions') || (() => {
+                    const el = node('div', null, 'empty-actions');
+                    emptyBox.append(el);
+                    return el;
+                })();
+                actions.append(button('切回全部时间', () => {
+                    state.trends.startDate = '';
+                    state.trends.endDate = '';
+                    load();
+                }, 'button button-quiet button-sm'));
+            }
+            container.replaceChildren(emptyBox);
+            return;
+        }
+
+        const allAccounts = data.accounts.map(enrichAccountStats);
+        const visibleAccounts = pickScopedTrendAccounts(data);
+        const dates = data.dates || [];
+        const bins = buildIntervalBins(dates);
+        const binColor = idx => {
+            if (bins.length <= 1) return '#1e624e';
+            const paletteIdx = Math.max(0, Math.min(
+                TREND_INTERVAL_PALETTE.length - 1,
+                Math.round((idx / (bins.length - 1)) * (Math.min(bins.length, 5) - 1))
+            ));
+            // Emphasize latest intervals with deep greens, older ones with lighter sage/slate
+            const revPalette = ['#cbd5e1', '#94b8aa', '#5c9d85', '#2f7a61', '#154738'];
+            const latestPalette = revPalette.slice(revPalette.length - Math.min(bins.length, revPalette.length));
+            return idx < latestPalette.length ? latestPalette[idx] : TREND_INTERVAL_PALETTE[idx % TREND_INTERVAL_PALETTE.length];
+        };
+        const metricLabel = TREND_METRICS[data.metric] || '数值';
+        const multiCount = allAccounts.filter(a => a.observation_count >= 2).length;
+        $('result-count').textContent = `显示 ${formatCount(visibleAccounts.length)} / ${formatCount(allAccounts.length)} 个账号 · ${dates.length} 个采样日`;
+
+        const layout = node('div', null, 'trends-layout');
+
+        // 1. 工具栏
+        const bar = node('div', null, 'trends-toolbar');
+        const modeGroup = node('div', null, 'trends-segmented');
+        modeGroup.setAttribute('role', 'group');
+        modeGroup.setAttribute('aria-label', '图表类型');
+        const modes = [
+            {id: 'delta', label: '净增排行'},
+            {id: 'line', label: '折线趋势'},
+            {id: 'bar', label: '分组柱状'}
+        ];
+        for (const m of modes) {
+            const btn = button(m.label, () => {
+                if (state.trends.chartType === m.id) return;
+                state.trends.chartType = m.id;
+                renderTrendsView();
+            }, state.trends.chartType === m.id ? 'is-active' : '');
+            btn.setAttribute('aria-pressed', String(state.trends.chartType === m.id));
+            modeGroup.append(btn);
+        }
+
+        const controls = node('div', null, 'trends-controls');
+
+        const metricWrap = node('label', null, 'trends-control');
+        metricWrap.append(node('span', '指标'));
+        const metricSel = document.createElement('select');
+        for (const [k, label] of Object.entries(TREND_METRICS)) {
+            const opt = document.createElement('option');
+            opt.value = k; opt.textContent = label;
+            opt.selected = state.trends.metric === k;
+            metricSel.append(opt);
+        }
+        metricSel.addEventListener('change', () => {
+            state.trends.metric = metricSel.value;
+            load();
+        });
+        metricWrap.append(metricSel);
+
+        const scopeWrap = node('label', null, 'trends-control');
+        scopeWrap.append(node('span', '显示范围'));
+        const scopeSel = document.createElement('select');
+        for (const [k, label] of [
+            ['delta_top10', '净增 Top 10'],
+            ['delta_top15', '净增 Top 15'],
+            ['rate_top10', '日均净增 Top 10'],
+            ['sales_top10', '销量 Top 10'],
+            ['sales_top20', '销量 Top 20'],
+            ['multi_only', `全部多日账号 (${multiCount})`],
+            ['all', `全部账号 (${allAccounts.length})`]
+        ]) {
+            const opt = document.createElement('option');
+            opt.value = k; opt.textContent = label;
+            opt.selected = state.trends.scope === k;
+            scopeSel.append(opt);
+        }
+        scopeSel.disabled = Boolean(state.accountId);
+        scopeSel.addEventListener('change', () => {
+            state.trends.scope = scopeSel.value;
+            state.trends.selectedIds = null;
+            renderTrendsView();
+        });
+        scopeWrap.append(scopeSel);
+
+        const rangePresets = node('div', null, 'trends-presets');
+        rangePresets.setAttribute('role', 'group');
+        rangePresets.setAttribute('aria-label', '快捷时间窗口');
+        const presetDefs = [
+            {label: '12月追踪 (12-10起)', start: '2026-12-10', end: ''},
+            {label: '近 7 天 (12-14起)', start: '2026-12-14', end: ''},
+            {label: '全部 (含11月)', start: '', end: ''}
+        ];
+        for (const p of presetDefs) {
+            const isActive = state.trends.startDate === p.start && state.trends.endDate === p.end;
+            const pBtn = button(p.label, () => {
+                if (isActive) return;
+                state.trends.startDate = p.start;
+                state.trends.endDate = p.end;
+                load();
+            }, `trends-preset-btn${isActive ? ' is-active' : ''}`);
+            pBtn.setAttribute('aria-pressed', String(isActive));
+            rangePresets.append(pBtn);
+        }
+
+        const rangeWrap = node('div', null, 'trends-date-range');
+        const startInput = document.createElement('input');
+        startInput.type = 'date';
+        startInput.value = state.trends.startDate;
+        startInput.setAttribute('aria-label', '起始日期');
+        const endInput = document.createElement('input');
+        endInput.type = 'date';
+        endInput.value = state.trends.endDate;
+        endInput.setAttribute('aria-label', '结束日期');
+        const applyRange = () => {
+            state.trends.startDate = startInput.value;
+            state.trends.endDate = endInput.value;
+            load();
+        };
+        startInput.addEventListener('change', applyRange);
+        endInput.addEventListener('change', applyRange);
+        rangeWrap.append(startInput, node('span', '至', 'trends-range-sep'), endInput);
+
+        controls.append(metricWrap, scopeWrap, rangeWrap);
+        bar.append(modeGroup, controls);
+        const presetRow = node('div', null, 'trends-subbar');
+        presetRow.append(node('span', '时间窗口：', 'trends-subbar-label'), rangePresets);
+        if (state.trends.chartType === 'delta') {
+            const deltaSub = node('div', null, 'trends-segmented trends-segmented-sm');
+            deltaSub.setAttribute('role', 'group');
+            deltaSub.setAttribute('aria-label', '净增展示维度');
+            for (const dv of [
+                {id: 'stacked', label: '按时段拆解'},
+                {id: 'avg_day', label: '日均净增 (/天)'},
+                {id: 'total', label: '区间总净增'}
+            ]) {
+                const b = button(dv.label, () => {
+                    if (state.trends.deltaView === dv.id) return;
+                    state.trends.deltaView = dv.id;
+                    renderTrendsView();
+                }, state.trends.deltaView === dv.id ? 'is-active' : '');
+                b.setAttribute('aria-pressed', String(state.trends.deltaView === dv.id));
+                deltaSub.append(b);
+            }
+            const rightSub = node('div', null, 'trends-subbar-right');
+            rightSub.append(node('span', '净增维度：', 'trends-subbar-label'), deltaSub);
+            presetRow.append(rightSub);
+        }
+        layout.append(bar, presetRow);
+
+        // 2. 精炼 KPI 摘要条
+        const growers = allAccounts.filter(a => a.delta != null);
+        const topGrower = growers.slice().sort((a, b) => b.delta - a.delta)[0];
+        const topRate = growers.filter(a => a.avgPerDay != null).sort((a, b) => b.avgPerDay - a.avgPerDay)[0];
+        const topTotal = allAccounts.slice().sort((a, b) => b.latest_value - a.latest_value)[0];
+        const kpis = node('div', null, 'trends-kpis');
+        const addKpi = (label, main, sub, cls = '') => {
+            const box = node('div', null, `trends-kpi${cls ? ' ' + cls : ''}`);
+            box.append(node('span', label, 'trends-kpi-label'), node('strong', main, 'trends-kpi-value'));
+            if (sub) box.append(node('span', sub, 'trends-kpi-sub'));
+            kpis.append(box);
+        };
+        addKpi(
+            '时间窗口',
+            dates.length ? `${shortDateLabel(dates[0])} → ${shortDateLabel(dates[dates.length - 1])}` : '—',
+            `共 ${dates.length} 个采样日 · ${multiCount} 个多日追踪账号`
+        );
+        addKpi(
+            `最高区间净增（${metricLabel}）`,
+            topGrower ? formatDelta(topGrower.delta) : '—',
+            topGrower ? `${topGrower.name}（${shortDateLabel(topGrower.first_date)}→${shortDateLabel(topGrower.latest_date)} · ${topGrower.daysSpan}天）` : '暂无多日数据',
+            topGrower && topGrower.delta > 0 ? 'is-positive' : ''
+        );
+        addKpi(
+            '最快日均增速',
+            topRate ? formatRate(topRate.avgPerDay) : '—',
+            topRate ? `${topRate.name}（${topRate.daysSpan}天共 ${formatDelta(topRate.delta)}）` : '暂无多日数据',
+            topRate && topRate.avgPerDay > 0 ? 'is-positive' : ''
+        );
+        if (topTotal) {
+            addKpi(
+                `最高累计（${metricLabel}）`,
+                formatCount(topTotal.latest_value),
+                `${topTotal.name} · ${formatDate(topTotal.latest_date)}`
+            );
+        }
+        layout.append(kpis);
+
+        if (!state.trends.startDate && dates.some(d => d.startsWith('2026-11'))) {
+            const warn = node('div', null, 'trends-data-warning');
+            warn.append(node('span', '提醒：当前包含 2026-11-16/11-17 旧批次数据（部分数值为凑整基线且仅隔 1 天），已用每行起止日期与「跨度天数」标出。建议对比近期真实增速时切回「12月追踪 (12-10起)」。'));
+            layout.append(warn);
+        }
+
+        // 3. 超大图表卡片
+        const chartCard = node('section', null, 'trends-chart-card');
+        const cardHead = node('div', null, 'trends-chart-head');
+        const headCopy = node('div');
+        const deltaTitleMap = {
+            stacked: `各账号${metricLabel}净增排行（按时间段拆解）`,
+            avg_day: `各账号${metricLabel}日均净增排行（/天）`,
+            total: `各账号${metricLabel}区间总净增排行`
+        };
+        const deltaHintMap = {
+            stacked: '不同颜色对应不同采样时间段，越深表示越近期的增量；柱尾标注「总净增 · 日均」，Y 轴标注各账号实际观测跨度',
+            avg_day: '按「总净增 ÷ 实际跨度天数」折算为日均增速，方便公平对比不同观测跨度的账号',
+            total: '按「最新观测值 − 最早观测值」排序；Y 轴已标注各自起止日期与跨度天数'
+        };
+        const chartTitles = {
+            line: `时间 × 账号 × ${metricLabel}（折线趋势）`,
+            bar: `时间 × 账号 × ${metricLabel}（分组柱状对比）`,
+            delta: deltaTitleMap[state.trends.deltaView] || deltaTitleMap.stacked
+        };
+        headCopy.append(
+            node('h3', chartTitles[state.trends.chartType] || chartTitles.line),
+            node('p', state.trends.chartType === 'delta'
+                ? (deltaHintMap[state.trends.deltaView] || deltaHintMap.stacked)
+                : '点击图例可单独隐藏/显示某条曲线；不同账号采样日期不同，折线自动连接有效观测点', 'trends-chart-hint')
+        );
+        cardHead.append(headCopy);
+        if (state.trends.fallbackMode) {
+            cardHead.append(node('span', '兼容模式读取（重启 :5001 后端后加载更快）', 'trends-fallback-pill'));
+        }
+        chartCard.append(cardHead);
+
+        const canvasWrap = node('div', null, 'trends-canvas-wrap');
+        if (state.trends.chartType === 'delta') {
+            const deltaRows = visibleAccounts.filter(a => a.delta != null);
+            canvasWrap.style.height = `${Math.max(480, deltaRows.length * 48 + 110)}px`;
+        } else {
+            canvasWrap.style.height = window.innerWidth <= 720 ? '390px' : '540px';
+        }
+        const canvas = document.createElement('canvas');
+        canvas.setAttribute('role', 'img');
+        canvas.setAttribute('aria-label', chartTitles[state.trends.chartType] || '账号销量趋势图');
+        canvasWrap.append(canvas);
+        chartCard.append(canvasWrap);
+
+        // 快速勾选账号芯片
+        if (!state.accountId && allAccounts.length > 1) {
+            const picker = node('div', null, 'trends-chip-bar');
+            const pickerHead = node('div', null, 'trends-chip-head');
+            pickerHead.append(node('span', '快速勾选账号对比（点击切换）：', 'trends-chip-title'));
+            const quickActions = node('div', null, 'trends-chip-actions');
+            if (state.trends.selectedIds) {
+                quickActions.append(button('恢复默认范围', () => {
+                    state.trends.selectedIds = null;
+                    renderTrendsView();
+                }, 'button button-ghost button-xs'));
+            }
+            quickActions.append(button('只看当前前 5', () => {
+                state.trends.selectedIds = new Set(visibleAccounts.slice(0, 5).map(a => a.id));
+                renderTrendsView();
+            }, 'button button-ghost button-xs'));
+            pickerHead.append(quickActions);
+            picker.append(pickerHead);
+
+            const chipList = node('div', null, 'trends-chips');
+            const visibleSet = new Set(visibleAccounts.map(a => a.id));
+            const chipPool = allAccounts.slice(0, 36);
+            chipPool.forEach(acc => {
+                const active = visibleSet.has(acc.id);
+                const chip = document.createElement('button');
+                chip.type = 'button';
+                chip.className = `trends-chip${active ? ' is-selected' : ''}`;
+                chip.setAttribute('aria-pressed', String(active));
+                const dot = node('span', null, 'trends-chip-dot');
+                dot.style.background = active ? TREND_PALETTE[Math.max(0, visibleAccounts.findIndex(v => v.id === acc.id)) % TREND_PALETTE.length] : '#c8d7cd';
+                const txt = acc.delta != null
+                    ? `${acc.name} (${formatDelta(acc.delta)} · ${acc.daysSpan}天)`
+                    : `${acc.name} (${formatCount(acc.latest_value)})`;
+                chip.append(dot, node('span', txt));
+                chip.addEventListener('click', () => {
+                    const next = new Set(visibleAccounts.map(v => v.id));
+                    if (next.has(acc.id)) {
+                        if (next.size <= 1) return;
+                        next.delete(acc.id);
+                    } else {
+                        next.add(acc.id);
+                    }
+                    state.trends.selectedIds = next;
+                    renderTrendsView();
+                });
+                chipList.append(chip);
+            });
+            picker.append(chipList);
+            chartCard.append(picker);
+        }
+
+        layout.append(chartCard);
+
+        // 4. 对比明细表（完整时间维度）
+        const tableCard = node('section', null, 'trends-table-card');
+        tableCard.append(node('h3', '图中账号对比明细（含时间跨度与时段拆解）'));
+        const tableWrap = node('div', null, 'trends-table-wrap');
+        const table = node('table', null, 'trends-table');
+        const thead = node('thead');
+        const hrow = node('tr');
+        for (const h of ['#', '账号', '平台', '起始 → 最新', '跨度', '区间净增', '日均净增', '各时段净增拆解', '操作']) {
+            hrow.append(node('th', h));
+        }
+        thead.append(hrow);
+        const tbody = node('tbody');
+        const tableRows = state.trends.chartType === 'delta'
+            ? visibleAccounts.slice().sort((a, b) => (
+                state.trends.deltaView === 'avg_day'
+                    ? (b.avgPerDay ?? -Infinity) - (a.avgPerDay ?? -Infinity)
+                    : (b.delta ?? -Infinity) - (a.delta ?? -Infinity)
+            ))
+            : visibleAccounts;
+        tableRows.forEach((acc, i) => {
+            const tr = node('tr');
+            tr.append(node('td', String(i + 1), 'trends-num-muted'));
+            const nameTd = node('td', null, 'trends-name-cell');
+            const swatch = node('span', null, 'trends-row-dot');
+            swatch.style.background = TREND_PALETTE[i % TREND_PALETTE.length];
+            nameTd.append(swatch, node('strong', acc.name || '未命名账号'));
+            tr.append(nameTd);
+            tr.append(node('td', platformLabel(acc.platform)));
+            tr.append(node('td', `${formatCount(acc.first_value)} (${shortDateLabel(acc.first_date)}) → ${formatCount(acc.latest_value)} (${shortDateLabel(acc.latest_date)})`, 'trends-num'));
+            tr.append(node('td', acc.observation_count >= 2 ? `${acc.daysSpan} 天` : '单日', 'trends-num-muted'));
+            const dCls = acc.delta == null ? 'trends-num-muted' : (acc.delta > 0 ? 'trends-delta-pos' : (acc.delta < 0 ? 'trends-delta-neg' : 'trends-num-muted'));
+            tr.append(node('td', acc.delta == null ? '仅 1 次' : formatDelta(acc.delta), dCls));
+            tr.append(node('td', acc.avgPerDay == null ? '—' : formatRate(acc.avgPerDay), dCls));
+
+            const segTd = node('td', null, 'trends-seg-cell');
+            if (!acc.intervals.length) {
+                segTd.append(node('span', '—', 'trends-num-muted'));
+            } else {
+                const segWrap = node('div', null, 'trends-seg-pills');
+                acc.intervals.forEach(seg => {
+                    const matchedBinIdx = bins.findIndex(b => b.to === seg.to);
+                    const pill = node('span', `${shortDateLabel(seg.from)}→${shortDateLabel(seg.to)} ${formatDelta(seg.delta)}`, `trends-seg-pill${seg.delta > 0 ? ' is-pos' : (seg.delta < 0 ? ' is-neg' : '')}`);
+                    if (matchedBinIdx >= 0) {
+                        pill.style.borderLeftColor = binColor(matchedBinIdx);
+                    }
+                    segWrap.append(pill);
+                });
+                segTd.append(segWrap);
+            }
+            tr.append(segTd);
+
+            const actTd = node('td', null, 'trends-actions-cell');
+            actTd.append(
+                button('历史', () => history('accounts', acc.id, `${acc.name} · 历史记录`), 'button button-ghost button-xs'),
+                button('商品/视频', () => accountDetail(acc), 'button button-ghost button-xs')
+            );
+            tr.append(actTd);
+            tbody.append(tr);
+        });
+        table.append(thead, tbody);
+        tableWrap.append(table);
+        tableCard.append(tableWrap);
+        layout.append(tableCard);
+
+        container.replaceChildren(layout);
+
+        // 5. 渲染 Chart.js 大图
+        if (!window.Chart) {
+            canvasWrap.replaceChildren(renderErrorBox('图表库未能加载，请刷新页面重试。', renderTrendsView));
+            return;
+        }
+        const ctx = canvas.getContext('2d');
+        const fontFamily = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif';
+
+        if (state.trends.chartType === 'delta') {
+            const viewMode = state.trends.deltaView || 'stacked';
+            const deltaRows = visibleAccounts
+                .filter(a => viewMode === 'avg_day' ? a.avgPerDay != null : a.delta != null)
+                .sort((a, b) => viewMode === 'avg_day' ? b.avgPerDay - a.avgPerDay : b.delta - a.delta);
+            if (!deltaRows.length) {
+                canvasWrap.replaceChildren(node('p', '当前所选账号仅各有 1 次观测，暂无可计算的净增；请切换为「折线趋势」或「分组柱状」。', 'empty'));
+                return;
+            }
+            const yLabels = deltaRows.map(a => {
+                const name = a.platform === 'douyin' ? `${a.name}（抖音）` : a.name;
+                const span = `${shortDateLabel(a.first_date)}→${shortDateLabel(a.latest_date)} · ${a.daysSpan}天`;
+                return [name, span];
+            });
+
+            if (viewMode === 'stacked' && bins.length >= 1) {
+                const attributed = deltaRows.map(a => attributeIntervalsToBins(a, bins));
+                const datasets = bins.map((bin, bIdx) => ({
+                    label: `${bin.label}（${bin.days}天）`,
+                    data: attributed.map(row => row[bIdx].value),
+                    backgroundColor: binColor(bIdx),
+                    borderColor: '#ffffff',
+                    borderWidth: 1,
+                    borderRadius: 3,
+                    maxBarThickness: 30,
+                    _metaByRow: attributed.map(row => row[bIdx])
+                }));
+                const endLabels = deltaRows.map(a => ({
+                    text: `${formatDelta(a.delta)}${a.avgPerDay != null ? `  ·  ${formatRate(a.avgPerDay)}` : ''}`,
+                    color: a.delta > 0 ? '#154738' : (a.delta < 0 ? '#991b1b' : '#64748b'),
+                    negative: a.delta < 0
+                }));
+                trendsChartInstance = new window.Chart(ctx, {
+                    type: 'bar',
+                    data: {labels: yLabels, datasets},
+                    plugins: [createBarEndLabelPlugin(endLabels, fontFamily)],
+                    options: {
+                        indexAxis: 'y',
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        layout: {padding: {right: 128}},
+                        interaction: {mode: 'index', axis: 'y', intersect: false},
+                        plugins: {
+                            legend: {
+                                display: true,
+                                position: 'top',
+                                align: 'start',
+                                labels: {
+                                    usePointStyle: true,
+                                    pointStyle: 'rectRounded',
+                                    boxWidth: 12,
+                                    padding: 14,
+                                    font: {family: fontFamily, size: 12},
+                                    color: '#182724'
+                                }
+                            },
+                            tooltip: {
+                                backgroundColor: 'rgba(24, 39, 36, 0.94)',
+                                padding: 12,
+                                titleFont: {family: fontFamily, size: 13, weight: '600'},
+                                bodyFont: {family: fontFamily, size: 12},
+                                callbacks: {
+                                    title: items => {
+                                        if (!items.length) return '';
+                                        const acc = deltaRows[items[0].dataIndex];
+                                        return `${acc.name}（${shortDateLabel(acc.first_date)}→${shortDateLabel(acc.latest_date)} · ${acc.daysSpan}天）`;
+                                    },
+                                    label: ctxItem => {
+                                        const meta = ctxItem.dataset._metaByRow?.[ctxItem.dataIndex];
+                                        if (!meta || !meta.spans.length) return null;
+                                        const crossNote = meta.spans.some(s => s.crossSpan)
+                                            ? `（实际 ${meta.spans.map(s => `${shortDateLabel(s.from)}→${shortDateLabel(s.to)}`).join('、')}）`
+                                            : '';
+                                        return ` ${ctxItem.dataset.label}：${formatDelta(meta.value)}${crossNote}`;
+                                    },
+                                    afterBody: items => {
+                                        if (!items.length) return '';
+                                        const acc = deltaRows[items[0].dataIndex];
+                                        return [
+                                            `──────────`,
+                                            `区间总计：${formatDelta(acc.delta)}（日均 ${formatRate(acc.avgPerDay)}）`,
+                                            `累计变化：${formatCount(acc.first_value)} → ${formatCount(acc.latest_value)}`
+                                        ];
+                                    }
+                                }
+                            }
+                        },
+                        scales: {
+                            x: {
+                                stacked: true,
+                                beginAtZero: true,
+                                grid: {color: 'rgba(200, 215, 205, 0.45)'},
+                                ticks: {font: {family: fontFamily, size: 12}, color: '#3b4f4a', callback: v => formatCount(v)}
+                            },
+                            y: {
+                                stacked: true,
+                                grid: {display: false},
+                                ticks: {
+                                    font: ctxTick => ({
+                                        family: fontFamily,
+                                        size: 12,
+                                        weight: '600'
+                                    }),
+                                    color: '#182724',
+                                    padding: 6
+                                }
+                            }
+                        }
+                    }
+                });
+                return;
+            }
+
+            const isAvg = viewMode === 'avg_day';
+            const values = deltaRows.map(a => isAvg ? Math.round(a.avgPerDay * 10) / 10 : a.delta);
+            const endLabels = deltaRows.map((a, idx) => ({
+                text: isAvg
+                    ? `${formatRate(a.avgPerDay)}  (${formatDelta(a.delta)} / ${a.daysSpan}天)`
+                    : `${formatDelta(a.delta)}  ·  ${formatRate(a.avgPerDay)}`,
+                color: values[idx] > 0 ? '#154738' : (values[idx] < 0 ? '#991b1b' : '#64748b'),
+                negative: values[idx] < 0
+            }));
+            trendsChartInstance = new window.Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: yLabels,
+                    datasets: [{
+                        label: isAvg ? `${metricLabel}日均净增` : `${metricLabel}区间净增`,
+                        data: values,
+                        backgroundColor: values.map(v => v > 0 ? 'rgba(30, 98, 78, 0.86)' : (v < 0 ? 'rgba(185, 28, 28, 0.8)' : 'rgba(148, 163, 184, 0.65)')),
+                        borderColor: values.map(v => v > 0 ? '#154738' : (v < 0 ? '#991b1b' : '#64748b')),
+                        borderWidth: 1,
+                        borderRadius: 6,
+                        maxBarThickness: 30
+                    }]
+                },
+                plugins: [createBarEndLabelPlugin(endLabels, fontFamily)],
+                options: {
+                    indexAxis: 'y',
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    layout: {padding: {right: isAvg ? 148 : 128}},
+                    interaction: {mode: 'index', axis: 'y', intersect: false},
+                    plugins: {
+                        legend: {display: false},
+                        tooltip: {
+                            backgroundColor: 'rgba(24, 39, 36, 0.94)',
+                            padding: 12,
+                            titleFont: {family: fontFamily, size: 13, weight: '600'},
+                            bodyFont: {family: fontFamily, size: 12},
+                            callbacks: {
+                                title: items => {
+                                    if (!items.length) return '';
+                                    const acc = deltaRows[items[0].dataIndex];
+                                    return `${acc.name}（${shortDateLabel(acc.first_date)}→${shortDateLabel(acc.latest_date)} · ${acc.daysSpan}天）`;
+                                },
+                                label: ctxItem => {
+                                    const acc = deltaRows[ctxItem.dataIndex];
+                                    return [
+                                        `总净增：${formatDelta(acc.delta)}`,
+                                        `日均增速：${formatRate(acc.avgPerDay)}`,
+                                        `起止累计：${formatCount(acc.first_value)} → ${formatCount(acc.latest_value)}`,
+                                        `采样次数：${acc.observation_count} 次`
+                                    ];
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            beginAtZero: true,
+                            grid: {color: 'rgba(200, 215, 205, 0.45)'},
+                            ticks: {font: {family: fontFamily, size: 12}, color: '#3b4f4a', callback: v => isAvg ? `${formatCount(v)}/天` : formatCount(v)}
+                        },
+                        y: {
+                            grid: {display: false},
+                            ticks: {font: {family: fontFamily, size: 12, weight: '600'}, color: '#182724', padding: 6}
+                        }
+                    }
+                }
+            });
+            return;
+        }
+
+        const labels = dates.map(shortDateLabel);
+        const isLine = state.trends.chartType === 'line';
+        const datasets = visibleAccounts.map((acc, i) => {
+            const color = TREND_PALETTE[i % TREND_PALETTE.length];
+            const values = dates.map(d => (d in acc.points ? acc.points[d] : null));
+            const baseDs = {
+                label: acc.platform === 'douyin' ? `${acc.name}（抖音）` : acc.name,
+                data: values,
+                borderColor: color,
+                backgroundColor: isLine ? hexToRgba(color, 0.14) : hexToRgba(color, 0.82)
+            };
+            if (isLine) {
+                return {
+                    ...baseDs,
+                    borderWidth: visibleAccounts.length <= 5 ? 3 : 2.25,
+                    pointRadius: visibleAccounts.length <= 12 ? 4.5 : 3.2,
+                    pointHoverRadius: 7,
+                    pointBackgroundColor: '#ffffff',
+                    pointBorderColor: color,
+                    pointBorderWidth: 2,
+                    spanGaps: true,
+                    tension: 0.22,
+                    fill: visibleAccounts.length === 1
+                };
+            }
+            return {
+                ...baseDs,
+                borderWidth: 1,
+                borderRadius: 4,
+                maxBarThickness: 32
+            };
+        });
+
+        trendsChartInstance = new window.Chart(ctx, {
+            type: isLine ? 'line' : 'bar',
+            data: {labels, datasets},
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: {mode: 'index', intersect: false},
+                plugins: {
+                    legend: {
+                        display: true,
+                        position: 'bottom',
+                        labels: {
+                            usePointStyle: true,
+                            pointStyle: isLine ? 'circle' : 'rectRounded',
+                            boxWidth: 9,
+                            padding: 14,
+                            font: {family: fontFamily, size: 12},
+                            color: '#182724'
+                        }
+                    },
+                    tooltip: {
+                        backgroundColor: 'rgba(24, 39, 36, 0.94)',
+                        padding: 12,
+                        titleFont: {family: fontFamily, size: 13, weight: '600'},
+                        bodyFont: {family: fontFamily, size: 12},
+                        itemSort: (a, b) => (b.parsed.y ?? -Infinity) - (a.parsed.y ?? -Infinity),
+                        callbacks: {
+                            title: items => items.length ? `日期：${dates[items[0].dataIndex] || items[0].label}` : '',
+                            label: ctxItem => {
+                                if (ctxItem.parsed.y == null) return null;
+                                const acc = visibleAccounts[ctxItem.datasetIndex];
+                                const curDate = dates[ctxItem.dataIndex];
+                                const prevSeg = acc?.intervals?.find(s => s.to === curDate);
+                                const stepText = prevSeg ? ` · 较${shortDateLabel(prevSeg.from)} ${formatDelta(prevSeg.delta)}` : '';
+                                const deltaText = acc?.delta != null ? `（区间 ${formatDelta(acc.delta)}${stepText}）` : '';
+                                return ` ${ctxItem.dataset.label}：${formatCount(ctxItem.parsed.y)} ${deltaText}`;
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    x: {
+                        grid: {display: false},
+                        ticks: {font: {family: fontFamily, size: 12, weight: '600'}, color: '#3b4f4a'}
+                    },
+                    y: {
+                        beginAtZero: true,
+                        grid: {color: 'rgba(200, 215, 205, 0.45)'},
+                        ticks: {font: {family: fontFamily, size: 12}, color: '#3b4f4a', callback: v => formatCount(v)}
+                    }
+                }
+            }
+        });
+    }
+
+    async function loadTrends(seq, signal) {
+        const params = new URLSearchParams({metric: state.trends.metric});
+        for (const categoryId of state.categoryIds) params.append('category_id', categoryId);
+        if (state.platform) params.set('platform', state.platform);
+        if (state.accountId) params.set('account_id', state.accountId);
+        if (state.trends.startDate) params.set('start_date', state.trends.startDate);
+        if (state.trends.endDate) params.set('end_date', state.trends.endDate);
+
+        let data;
+        let fallbackMode = false;
+        try {
+            data = await api(`/accounts/trends?${params}`, {signal});
+        } catch (err) {
+            if (err.status === 404) {
+                fallbackMode = true;
+                data = await fetchTrendsDataFallback(params, signal);
+            } else {
+                throw err;
+            }
+        }
+        if (seq !== activeLoadSeq || state.tab !== 'trends') return;
+        state.trends.data = data;
+        state.trends.fallbackMode = fallbackMode;
+        state.trends.selectedIds = null;
+        renderTrendsView();
+    }
+
     async function load() {
         activeLoadController?.abort();
         activeLoadController = new AbortController();
@@ -1713,8 +2690,10 @@
         const tabAtStart = state.tab;
         const signal = activeLoadController.signal;
 
+        if (tabAtStart !== 'trends') destroyTrendsChart();
         const isImportTab = tabAtStart === 'imports';
         const isMktTab = tabAtStart === 'marketplace';
+        const isTrendsTab = tabAtStart === 'trends';
         $('filters-panel').hidden = isImportTab || isMktTab;
         $('marketplace-panel').hidden = !isMktTab;
         $('results-heading').hidden = isImportTab;
@@ -1722,6 +2701,7 @@
         if (!isImportTab) {
             const titles = {
                 accounts: '账号概览',
+                trends: '账号销量趋势大图',
                 marketplace: state.mktSelectedTrack ? `选品广场 · ${state.mktSelectedTrack}` : '选品广场 · 全部图书',
                 products: '商品动销榜',
                 videos: '视频互动榜',
@@ -1732,7 +2712,7 @@
             $('results-subtitle').textContent = tabSubtitles[tabAtStart] || '';
             $('result-count').textContent = '读取中…';
             $('pagination').hidden = true;
-            $('content').replaceChildren(renderLoadingSkeleton(isMktTab ? 6 : 4));
+            $('content').replaceChildren(renderLoadingSkeleton(isMktTab ? 6 : (isTrendsTab ? 2 : 4)));
         }
 
         try {
@@ -1740,6 +2720,8 @@
                 imports(seq, signal);
             } else if (isMktTab) {
                 await loadMarketplaceList(seq, tabAtStart, signal);
+            } else if (isTrendsTab) {
+                await loadTrends(seq, signal);
             } else {
                 state.size = 20;
                 await list(seq, tabAtStart, signal);
@@ -1832,6 +2814,14 @@
         syncResetButtonVisibility();
         load();
     });
+    if ($('platform-filter')) {
+        $('platform-filter').addEventListener('change', () => {
+            state.platform = $('platform-filter').value;
+            state.page = 1;
+            syncResetButtonVisibility();
+            load();
+        });
+    }
     $('business-date').addEventListener('change', () => {
         if (['products', 'videos', 'candidates'].includes(state.tab)) {
             state.page = 1;

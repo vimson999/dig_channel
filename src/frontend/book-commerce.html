@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4f5f1">
   <title>图书带货情报 - Shioa</title>
-  <link rel="stylesheet" href="css/book-commerce.css?v=20261126-ui">
+  <link rel="stylesheet" href="css/book-commerce.css?v=20261221-trends-v2">
 </head>
 <body class="book-commerce-page">
 <main class="commerce">
@@ -45,6 +45,9 @@
           <button type="button" data-tab="accounts" aria-selected="true">
             <span class="tab-label">账号概览</span>
             <span class="tab-badge" data-tab-count="accounts" hidden></span>
+          </button>
+          <button type="button" data-tab="trends" aria-selected="false">
+            <span class="tab-label">销量趋势</span>
           </button>
           <button type="button" data-tab="marketplace" aria-selected="false">
             <span class="tab-label">选品广场</span>
@@ -88,6 +91,15 @@
             </div>
           </div>
         </div>
+
+        <label class="filter-field" id="platform-filter-label">
+          <span>平台</span>
+          <select id="platform-filter">
+            <option value="">全部平台</option>
+            <option value="wechat_channels">微信视频号</option>
+            <option value="douyin">抖音</option>
+          </select>
+        </label>
 
         <label class="filter-field" id="account-filter-label">
           <span>频道名称</span>
@@ -259,6 +271,7 @@
 <script src="js/env.js"></script>
 <script src="js/config.js"></script>
 <script src="js/shared-navigation.js"></script>
-<script src="js/book-commerce.js?v=20261126-ui"></script>
+<script src="js/vendor/chart.umd.min.js"></script>
+<script src="js/book-commerce.js?v=20261221-trends-v2"></script>
 </body>
 </html>

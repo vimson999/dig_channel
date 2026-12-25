@@ -68,10 +68,16 @@ from services.workflow_notification_service import workflow_notification_service
 from tasks.publisher import run_publication_pipeline
 
 
+from celery_queue_routing import (
+    resolve_mp3_video_render_queue,
+    resolve_mp3_video_workflow_queue,
+)
+
 logger = logging.getLogger(__name__)
 _active_workflow_state = ContextVar("mp3_video_workflow_state", default=None)
 FEATURE_NAME = "mp3_video_workflow"
-QUEUE_NAME = "mp3_video_workflow"
+QUEUE_NAME = resolve_mp3_video_workflow_queue()
+RENDER_QUEUE_NAME = resolve_mp3_video_render_queue()
 DEFAULT_GEMINI_URL = "https://gemini.google.com/gem/f9e84d5e215c"
 DEFAULT_GEMINI_INITIAL_PROMPT = "请基于我已上传的音频文件开始处理，严格按照当前 Gem 的既定流程输出结果。"
 DEFAULT_TRANSCRIPT_DEEPSEEK_PROMPT = (
@@ -4343,7 +4349,7 @@ def create_publisher_video_task(
     async_result = apply_async_after_db_release(
         run_publication_pipeline,
         args=[child_id],
-        queue="render",
+        queue=RENDER_QUEUE_NAME,
         retry=False,
     )
     PublicationTask.query.filter(PublicationTask.id == child_id).update(

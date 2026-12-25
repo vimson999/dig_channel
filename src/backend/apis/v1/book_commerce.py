@@ -301,6 +301,11 @@ def list_resource(_user, resource):
         return jsonify(success=False, code='not_found', message='不存在'), 404
     query = db.session.query(model)
     category_ids = _category_filter()
+    platform_filter = request.args.get('platform', '').strip()
+    if platform_filter and resource == 'accounts':
+        if platform_filter not in ('wechat_channels', 'douyin', 'xiaohongshu'):
+            raise ValueError('platform筛选无效')
+        query = query.filter(Account.platform == platform_filter)
     if resource == 'accounts' and request.args.get('account_id'):
         query = query.filter(Account.id == request.args['account_id'])
     if resource == 'accounts' and category_ids:
@@ -331,6 +336,119 @@ def list_resource(_user, resource):
             item['latest_snapshot'] = _serialize(found, omit=('raw_evidence',)) if found else None
             item['categories'] = categories.get(item['id'], [])
     return jsonify(success=True, data={'items': items, 'total': total, 'page': page, 'page_size': size})
+
+
+@bp.get('/accounts/trends')
+@require_login
+@guard
+def account_trends(_user):
+    metric = request.args.get('metric', 'total_sales').strip()
+    if metric not in ('total_sales', 'buyers_count', 'repeat_customers'):
+        raise ValueError('metric参数无效')
+    platform_filter = request.args.get('platform', '').strip()
+    if platform_filter and platform_filter not in ('wechat_channels', 'douyin', 'xiaohongshu'):
+        raise ValueError('platform筛选无效')
+    category_ids = _category_filter()
+    account_id = request.args.get('account_id', '').strip()
+    start_raw = request.args.get('start_date', '').strip()
+    end_raw = request.args.get('end_date', '').strip()
+    try:
+        start_dt = date.fromisoformat(start_raw) if start_raw else None
+        end_dt = date.fromisoformat(end_raw) if end_raw else None
+    except ValueError:
+        raise ValueError('日期参数无效') from None
+    if start_dt and end_dt and end_dt < start_dt:
+        raise ValueError('结束日期不能早于开始日期')
+
+    acc_query = db.session.query(Account)
+    if platform_filter:
+        acc_query = acc_query.filter(Account.platform == platform_filter)
+    if account_id:
+        acc_query = acc_query.filter(Account.id == account_id)
+    if category_ids:
+        acc_query = acc_query.filter(Account.id.in_(_category_accounts(category_ids)))
+    accounts = acc_query.order_by(Account.name, Account.id).all()
+    if not accounts:
+        return jsonify(success=True, data={
+            'metric': metric, 'dates': [], 'accounts': [], 'total_accounts': 0
+        })
+
+    acc_ids = [a.id for a in accounts]
+    categories_map = _account_categories_by_account(acc_ids)
+
+    obs_query = (db.session.query(
+        Observation.account_id,
+        Observation.business_date,
+        Observation.observed_at,
+        Observation.id,
+        Observation.values,
+    ).filter(Observation.kind == 'account', Observation.account_id.in_(acc_ids)))
+    if start_dt:
+        obs_query = obs_query.filter(Observation.business_date >= start_dt)
+    if end_dt:
+        obs_query = obs_query.filter(Observation.business_date <= end_dt)
+    obs_query = obs_query.order_by(Observation.business_date.asc(), Observation.observed_at.asc(), Observation.id.asc())
+
+    def _to_number(raw):
+        if raw is None or isinstance(raw, bool):
+            return None
+        try:
+            text = str(raw).strip().replace(',', '')
+            if not text:
+                return None
+            num = float(text)
+            if num != num or num in (float('inf'), float('-inf')):
+                return None
+            return int(num) if num.is_integer() else num
+        except (TypeError, ValueError):
+            return None
+
+    points_by_account = {a.id: {} for a in accounts}
+    all_dates = set()
+    for acc_id, bdate, _obs_at, _obs_id, values in obs_query.all():
+        num = _to_number((values or {}).get(metric))
+        if num is None:
+            continue
+        day_key = bdate.isoformat()
+        points_by_account[acc_id][day_key] = num
+        all_dates.add(day_key)
+
+    series = []
+    for account in accounts:
+        pts = points_by_account[account.id]
+        if not pts:
+            continue
+        sorted_days = sorted(pts.keys())
+        first_day, latest_day = sorted_days[0], sorted_days[-1]
+        first_val, latest_val = pts[first_day], pts[latest_day]
+        delta = (latest_val - first_val) if len(sorted_days) >= 2 else None
+        series.append({
+            'id': account.id,
+            'name': account.name,
+            'platform': account.platform,
+            'categories': categories_map.get(account.id, []),
+            'points': {d: pts[d] for d in sorted_days},
+            'first_date': first_day,
+            'first_value': first_val,
+            'latest_date': latest_day,
+            'latest_value': latest_val,
+            'delta': delta,
+            'observation_count': len(sorted_days),
+        })
+
+    series.sort(key=lambda item: (
+        item['delta'] is not None,
+        item['delta'] if item['delta'] is not None else float('-inf'),
+        item['latest_value'] if item['latest_value'] is not None else 0,
+        item['name'] or '',
+    ), reverse=True)
+
+    return jsonify(success=True, data={
+        'metric': metric,
+        'dates': sorted(all_dates),
+        'accounts': series,
+        'total_accounts': len(series),
+    })
 
 
 @bp.get('/<resource>/<identifier>')
@@ -598,10 +716,10 @@ def filters(_user):
     result = [{'id': row.id, 'name': row.name, 'path': row.path, 'parent_id': row.parent_id,
                'depth': row.path.count(' / '), 'account_count': len(accounts_by_category[row.id])}
               for row in categories]
-    accounts = db.session.query(Account.id, Account.name).order_by(Account.name, Account.id).all()
+    accounts = db.session.query(Account.id, Account.name, Account.platform).order_by(Account.name, Account.id).all()
     return jsonify(success=True, data={
         'categories': result,
-        'accounts': [{'id': account_id, 'name': name} for account_id, name in accounts],
+        'accounts': [{'id': account_id, 'name': name, 'platform': platform} for account_id, name, platform in accounts],
     })
 
 

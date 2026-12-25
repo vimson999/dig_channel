@@ -19,9 +19,16 @@ fi
 export PYTHONPATH=$PROJECT_ROOT/src/backend
 export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES
 export DATABASE_TYPE=${DATABASE_TYPE:-postgresql}
-export WORKFLOW_WORKER_READY_QUEUES=render
+HOST_RENDER_QUEUE="$(python -c 'from celery_queue_routing import resolve_mp3_video_render_queue; print(resolve_mp3_video_render_queue())')"
+if [ "$HOST_RENDER_QUEUE" != "render" ]; then
+    RENDER_QUEUES="${HOST_RENDER_QUEUE},render"
+else
+    RENDER_QUEUES="render"
+fi
+export WORKFLOW_WORKER_READY_QUEUES="$RENDER_QUEUES"
+echo "   queues: $RENDER_QUEUES"
 # Redis / Celery broker is loaded by src/backend/celery_config.py from .env.
 # Do not set a shell default here, otherwise python-dotenv cannot override it.
 
 cd "$PROJECT_ROOT/src/backend"
-celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P threads -Q render --hostname=render@%h --without-gossip --without-mingle --without-heartbeat
+celery -A celery_config.celery_app worker --loglevel=info --concurrency=1 -P threads -Q "$RENDER_QUEUES" --hostname=render@%h --without-gossip --without-mingle --without-heartbeat

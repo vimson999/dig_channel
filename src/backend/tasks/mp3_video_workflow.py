@@ -13,6 +13,7 @@ from services.runtime_guard import (
 )
 from services.mp3_video_workflow import (
     AudioSourceUnavailable,
+    QUEUE_NAME,
     mark_job_failed_if_unfinished,
     mark_job_failed_safely,
     process_job,
@@ -39,7 +40,7 @@ def process_mp3_video_workflow_job(self, task_id, wait_hint=None):
                 self,
                 task_id,
                 feature="mp3_video_workflow",
-                queue="mp3_video_workflow",
+                queue=QUEUE_NAME,
             )
             result = process_job(task_id, wait_hint=wait_hint)
             if result is False:

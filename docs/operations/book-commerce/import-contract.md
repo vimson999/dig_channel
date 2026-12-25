@@ -15,7 +15,7 @@
 - `source` 是数据提供方/适配器的稳定名称，最多 100 字符；`adapter_version` 是其数据适配版本，最多 64 字符。
 - 每个数组最多 1,000 条；缺少的数组按空数组处理。单条中的额外字段也会被拒绝。
 - JSON 文件里不要包含登录令牌、Cookie、用户密码、签名链接或其他凭据。`source_url` 与 `evidence_reference` 只允许不带凭据参数的 HTTP(S) 链接。
-- 不传平台字段；这套内部模块固定用于视频号。所有计数值使用非负整数，不提供计算好的 `delta_*`，增量由系统根据不同时点的累计观测推导。
+- 不传 `platform` 时默认按 `wechat_channels`（视频号）入库；也可在 `accounts`、`listings`、`videos` 中可选传入 `platform`（支持 `wechat_channels`、`douyin`、`xiaohongshu`）。所有计数值使用非负整数，不提供计算好的 `delta_*`，增量由系统根据不同时点的累计观测推导。
 
 ## 身份键与关联引用
 

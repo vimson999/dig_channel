@@ -191,11 +191,12 @@ class CeleryMonitorWatchdogTest(unittest.TestCase):
 
     def test_runtime_status_payload_skips_business_database_snapshots(self):
         events = []
+        mp3_queue = celery_monitor.SERVICES["mp3_video_workflow"]["queue"]
         processes = [
             {
                 "pid": 101,
                 "etime": "00:10",
-                "command": "celery worker -Q mp3_video_workflow",
+                "command": f"celery worker -Q {mp3_queue}",
             },
             {
                 "pid": 102,
@@ -220,7 +221,7 @@ class CeleryMonitorWatchdogTest(unittest.TestCase):
             "_queue_lengths_for",
             side_effect=lambda queues: events.append(("queues", tuple(queues)))
             or {
-                "mp3_video_workflow": (2, None),
+                mp3_queue: (2, None),
                 "render": (1, None),
             },
         ), patch.object(
@@ -241,7 +242,7 @@ class CeleryMonitorWatchdogTest(unittest.TestCase):
         self.assertEqual(events[0], "db_session_released")
         self.assertEqual(
             events[1:],
-            ["processes", ("queues", ("mp3_video_workflow", "render"))],
+            ["processes", ("queues", (mp3_queue, "render"))],
         )
         self.assertEqual(
             [item["id"] for item in payload["data"]["services"]],

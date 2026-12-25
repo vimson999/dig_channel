@@ -171,6 +171,9 @@ def _resolve(session, model, source, key, field):
     return row
 
 
+SUPPORTED_PLATFORMS = {'wechat_channels', 'douyin', 'xiaohongshu'}
+
+
 def _identity(session, model, source, item, fields, required, relations=None):
     key = _text(item.get('source_key'), 'source_key', required=True)
     timestamp = _observed_time(item.get('observed_at'))
@@ -183,6 +186,11 @@ def _identity(session, model, source, item, fields, required, relations=None):
             if field == 'is_ai_content':
                 if value is not None and not isinstance(value, bool):
                     raise ValueError('is_ai_content必须是布尔值')
+            elif field == 'platform':
+                if value is not None:
+                    value = _text(value, field, limit=limit)
+                    if value not in SUPPORTED_PLATFORMS:
+                        raise ValueError('platform无效')
             elif field == 'isbn13':
                 value = _isbn(value)
             elif field in ('published_at', 'transcript_updated_at'):
@@ -198,13 +206,13 @@ def _identity(session, model, source, item, fields, required, relations=None):
             raise ValueError(f'{field}不能为空')
     if row is None:
         params = {'source': source, 'source_key': key, 'last_observed_at': timestamp, **normalized, **relation_values}
-        if model in (Account, Listing, Video):
+        if model in (Account, Listing, Video) and 'platform' not in params:
             params['platform'] = 'wechat_channels'
         row = model(**params)
         session.add(row)
         session.flush()
         return row, True
-    for field in ('external_id', 'isbn13'):
+    for field in ('external_id', 'isbn13', 'platform'):
         if field in normalized:
             old = getattr(row, field)
             if old and old != normalized[field]:
@@ -377,10 +385,10 @@ def _import_batch(session, payload, *, actor_id, idempotency_key, expected_revis
     changed = False
     result = {'created_observations': 0, 'duplicate_observations': 0}
     specs = [
-        ('accounts', Account, {'name': 255, 'external_id': 255, 'category': 128, 'bio': 10000, 'location': 128, 'is_ai_content': 1, 'source_url': 2048}, ['name']),
+        ('accounts', Account, {'name': 255, 'external_id': 255, 'platform': 32, 'category': 128, 'bio': 10000, 'location': 128, 'is_ai_content': 1, 'source_url': 2048}, ['name']),
         ('books', Book, {'title': 500, 'isbn13': 13, 'author': 255, 'publisher': 255, 'edition': 128, 'category': 128}, ['title']),
-        ('listings', Listing, {'title': 500, 'external_id': 255, 'shop_external_id': 255, 'shop_name': 255, 'variant': 255, 'source_url': 2048}, ['title']),
-        ('videos', Video, {'title': 10000, 'external_id': 255, 'published_at': 64, 'source_url': 2048, 'core_hook': 10000, 'script_text': 100000, 'transcript_status': 32, 'transcript_source': 128, 'transcript_updated_at': 64}, ['title']),
+        ('listings', Listing, {'title': 500, 'external_id': 255, 'platform': 32, 'shop_external_id': 255, 'shop_name': 255, 'variant': 255, 'source_url': 2048}, ['title']),
+        ('videos', Video, {'title': 10000, 'external_id': 255, 'platform': 32, 'published_at': 64, 'source_url': 2048, 'core_hook': 10000, 'script_text': 100000, 'transcript_status': 32, 'transcript_source': 128, 'transcript_updated_at': 64}, ['title']),
     ]
     for name, model, fields, required in specs:
         relation = {'book'} if name == 'listings' else {'account'} if name == 'videos' else set()

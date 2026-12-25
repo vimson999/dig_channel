@@ -16,6 +16,7 @@ from pathlib import Path
 
 import redis
 from flask import Blueprint, current_app, has_app_context, jsonify, request
+from celery_queue_routing import resolve_mp3_video_workflow_queue
 
 
 bp = Blueprint("celery_monitor", __name__, url_prefix="/api/v1/celery")
@@ -162,7 +163,7 @@ SERVICES = {
     },
     "mp3_video_workflow": {
         "label": "MP3 视频编排",
-        "queue": "mp3_video_workflow",
+        "queue": resolve_mp3_video_workflow_queue(),
         "hostname_prefix": "mp3_video_workflow@",
         "run_script": "scripts/dev/run-celery-mp3-video-workflow.sh",
         "log_file": "mp3_video_workflow.log",

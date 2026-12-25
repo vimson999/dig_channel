@@ -4,9 +4,16 @@ from celery import Celery
 from celery.signals import task_failure, task_postrun, task_retry, worker_ready
 from kombu import Exchange, Queue
 from dotenv import load_dotenv
+from celery_queue_routing import (
+    resolve_mp3_video_render_queue,
+    resolve_mp3_video_workflow_queue,
+)
 
 # Load environment variables from .env file
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), '.env'))
+
+MP3_VIDEO_WORKFLOW_QUEUE = resolve_mp3_video_workflow_queue()
+MP3_VIDEO_RENDER_QUEUE = resolve_mp3_video_render_queue()
 
 # Ensure backend directory is in sys.path
 backend_dir = os.path.dirname(os.path.abspath(__file__))
@@ -118,25 +125,30 @@ def make_celery(app_name=__name__):
         },
         task_publish_retry=False,
         task_default_queue='render',
-        task_queues=(
-            Queue('render', Exchange('render'), routing_key='render'),
-            Queue('platform_upload', Exchange('platform_upload'), routing_key='platform_upload'),
-            Queue('book_commerce', Exchange('book_commerce'), routing_key='book_commerce'),
-            Queue('cloud_tts', Exchange('cloud_tts'), routing_key='cloud_tts'),
-            Queue('doubao_browser_tts', Exchange('doubao_browser_tts'), routing_key='doubao_browser_tts'),
-            Queue('report_pdf_gemini', Exchange('report_pdf_gemini'), routing_key='report_pdf_gemini'),
-            Queue('report_audio_workflow', Exchange('report_audio_workflow'), routing_key='report_audio_workflow'),
-            Queue('report_script_material_workflow', Exchange('report_script_material_workflow'), routing_key='report_script_material_workflow'),
-            Queue('report_visual_plan', Exchange('report_visual_plan'), routing_key='report_visual_plan'),
-            Queue('report_top10_workflow', Exchange('report_top10_workflow'), routing_key='report_top10_workflow'),
-            Queue('mp3_video_workflow', Exchange('mp3_video_workflow'), routing_key='mp3_video_workflow'),
-            Queue('zsxq_workflow', Exchange('zsxq_workflow'), routing_key='zsxq_workflow'),
-            Queue('workflow_notify', Exchange('workflow_notify'), routing_key='workflow_notify'),
-            Queue('zsxq_sync', Exchange('zsxq_sync'), routing_key='zsxq_sync'),
-            Queue('zsxq_publish', Exchange('zsxq_publish'), routing_key='zsxq_publish'),
-            Queue('podcast_visualizer', Exchange('podcast_visualizer'), routing_key='podcast_visualizer'),
-            Queue('report_video', Exchange('report_video'), routing_key='report_video'),
-            Queue('content_pipeline', Exchange('content_pipeline'), routing_key='content_pipeline'),
+        task_queues=tuple(
+            Queue(name, Exchange(name), routing_key=name)
+            for name in dict.fromkeys((
+                'render',
+                MP3_VIDEO_RENDER_QUEUE,
+                'platform_upload',
+                'book_commerce',
+                'cloud_tts',
+                'doubao_browser_tts',
+                'report_pdf_gemini',
+                'report_audio_workflow',
+                'report_script_material_workflow',
+                'report_visual_plan',
+                'report_top10_workflow',
+                'mp3_video_workflow',
+                MP3_VIDEO_WORKFLOW_QUEUE,
+                'zsxq_workflow',
+                'workflow_notify',
+                'zsxq_sync',
+                'zsxq_publish',
+                'podcast_visualizer',
+                'report_video',
+                'content_pipeline',
+            ))
         ),
         task_routes={
             'tasks.book_commerce.calculate': {'queue': 'book_commerce'},
@@ -159,7 +171,7 @@ def make_celery(app_name=__name__):
             'tasks.script_video_workflow.generate_image': {'queue': 'report_pdf_gemini'},
             'tasks.script_video_workflow.render_video': {'queue': 'render'},
             'tasks.report_top10_workflow.process_job': {'queue': 'report_top10_workflow'},
-            'tasks.mp3_video_workflow.process_job': {'queue': 'mp3_video_workflow'},
+            'tasks.mp3_video_workflow.process_job': {'queue': MP3_VIDEO_WORKFLOW_QUEUE},
             'tasks.zsxq_workflow.run_zsxq_workflow': {'queue': 'zsxq_workflow'},
             'tasks.zsxq_workflow.advance_zsxq_workflow': {'queue': 'zsxq_workflow'},
             'tasks.zsxq_workflow.finalize_zsxq_sync_stage': {'queue': 'zsxq_workflow'},
